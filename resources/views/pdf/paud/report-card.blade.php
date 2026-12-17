@@ -788,7 +788,7 @@
 </div>
 
 {{-- ==================== 8. LEMBAR MUTASI LEMBAGA PAUD ==================== --}}
-@if($tenant->isReportSectionEnabled('enable_mutation_sheet', true))
+@if($tenant->isReportSectionEnabled('enable_mutation_sheet', false))
     <div class="pb-before">
         <div class="h-center h-12">KETERANGAN MUTASI LEMBAGA PAUD</div>
 
