@@ -1,0 +1,19 @@
+<?php
+
+namespace App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages;
+
+use App\Filament\App\Resources\Paud\PaudLearningObjectives\PaudLearningObjectiveResource;
+use Filament\Actions\DeleteAction;
+use Filament\Resources\Pages\EditRecord;
+
+class EditPaudLearningObjective extends EditRecord
+{
+    protected static string $resource = PaudLearningObjectiveResource::class;
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            DeleteAction::make(),
+        ];
+    }
+}
