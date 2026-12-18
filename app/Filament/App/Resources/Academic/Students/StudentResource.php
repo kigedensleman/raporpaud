@@ -5,6 +5,7 @@ namespace App\Filament\App\Resources\Academic\Students;
 use App\Filament\App\Resources\Academic\Students\Pages\CreateStudent;
 use App\Filament\App\Resources\Academic\Students\Pages\EditStudent;
 use App\Filament\App\Resources\Academic\Students\Pages\ListStudents;
+use App\Filament\App\Resources\Academic\Students\Pages\PortfolioStudent;
 use App\Filament\App\Resources\Academic\Students\Schemas\StudentForm;
 use App\Filament\App\Resources\Academic\Students\Tables\StudentsTable;
 use Illuminate\Database\Eloquent\Builder;
@@ -50,6 +51,7 @@ protected static ?int $navigationSort = 3;
             'index' => ListStudents::route('/'),
             'create' => CreateStudent::route('/create'),
             'edit' => EditStudent::route('/{record}/edit'),
+            'portfolio' => PortfolioStudent::route('/{record}/portfolio'),
         ];
     }
 

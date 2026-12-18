@@ -50,11 +50,11 @@ class PaudLearningObjectivesTable
             ])
             ->recordActions([
                 EditAction::make(),
-                DeleteAction::make(),
+                DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
                 ]),
             ]);
     }

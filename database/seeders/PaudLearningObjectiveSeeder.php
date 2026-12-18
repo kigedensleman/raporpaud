@@ -38,7 +38,8 @@ class PaudLearningObjectiveSeeder extends Seeder
         foreach ($objectives as $item) {
             PaudLearningObjective::firstOrCreate(
                 ['aspect' => $item['aspect'], 'phrase' => $item['phrase'], 'tenant_id' => null],
-                ['is_active' => true]
+                // Legacy examples have no sub-element or learning goal, so keep them inactive.
+                ['is_active' => false]
             );
         }
     }

@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use Filament\Actions\Action;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -33,6 +34,12 @@ class AdminPanelProvider extends PanelProvider
             ->id('admin')
             ->path('admin')
             ->login()
+            ->userMenuItems([
+                'logout' => fn (Action $action): Action => $action
+                    ->label('Keluar')
+                    ->url(route('landing.logout'))
+                    ->postToUrl(),
+            ])
             ->colors([
                 'primary' => Color::Amber,
             ])

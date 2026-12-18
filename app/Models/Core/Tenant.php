@@ -7,11 +7,16 @@ use App\Models\Academic\ClassGroup;
 use App\Models\Academic\Student;
 use App\Models\Paud\PaudReport;
 use App\Models\User;
+use App\Models\Concerns\PreventsDemoTenantDeletion;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Tenant extends Model
 {
+    use PreventsDemoTenantDeletion;
+
+    public const DEMO_TENANT_SLUG = 'paud-demo-nusantara';
+
     protected $guarded = [];
 
 protected $casts = [
@@ -20,6 +25,11 @@ protected $casts = [
     'subscription_ends_at' => 'date',
     'is_active' => 'boolean',
 ];
+
+    public function isDemoTenant(): bool
+    {
+        return $this->slug === self::DEMO_TENANT_SLUG;
+    }
 
     public function users(): HasMany
     {

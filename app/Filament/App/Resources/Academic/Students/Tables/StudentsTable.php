@@ -2,7 +2,10 @@
 
 namespace App\Filament\App\Resources\Academic\Students\Tables;
 
+use Filament\Actions\Action;
 use Filament\Actions\EditAction;
+use App\Filament\App\Resources\Academic\Students\StudentResource;
+use App\Models\Academic\Student;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Filament\Actions\DeleteAction;
@@ -23,7 +26,11 @@ class StudentsTable
             ])
          ->recordActions([
     EditAction::make(),
-    DeleteAction::make(),
+    Action::make('portfolio')
+        ->label('Portofolio')
+        ->color('info')
+        ->url(fn (Student $record): string => StudentResource::getUrl('portfolio', ['record' => $record])),
+    DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
             ]);
     }
 }

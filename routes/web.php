@@ -2,30 +2,89 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Paud\PrintPaudReportController;
+use App\Http\Controllers\Paud\ServePaudReportPhotoController;
+use App\Http\Controllers\Parent\ParentAccessController;
 use App\Models\User;
+use App\Models\Core\SystemSetting;
+use App\Models\Core\Tenant;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 
 Route::get('/', function () {
-    return view('welcome');
+    $color = static function (string $key, string $default): string {
+        $value = SystemSetting::getValue($key, $default);
+
+        return is_string($value) && preg_match('/^#[0-9A-Fa-f]{6}$/', $value) ? $value : $default;
+    };
+
+    $logoPath = SystemSetting::getValue('landing_logo_path');
+    $whatsapp = preg_replace('/\D+/', '', (string) SystemSetting::getValue('landing_whatsapp_number', '6289649159955'));
+
+    return view('welcome', [
+        'landing' => [
+            'brand_name' => SystemSetting::getValue('landing_brand_name', 'RaporPAUD'),
+            'brand_badge' => SystemSetting::getValue('landing_brand_badge', 'Kurikulum Merdeka'),
+            'logo_text' => SystemSetting::getValue('landing_logo_text', 'R'),
+            'logo_url' => filled($logoPath) ? Storage::disk('public')->url($logoPath) : null,
+            'hero_pill' => SystemSetting::getValue('landing_hero_pill', 'Untuk KB, TK, RA & SPS se-Indonesia'),
+            'hero_title' => SystemSetting::getValue('landing_hero_title', 'Susun Narasi Rapor PAUD Lebih Cepat, Hangat, dan Siap Cetak'),
+            'hero_description' => SystemSetting::getValue('landing_hero_description', 'Tak perlu lagi lembur mengetik narasi rapor satu per satu. Cukup centang indikator capaian pembelajaran anak, biarkan asisten cerdas merangkai paragraf alami, unggah foto kegiatan, lalu unduh buku rapor PDF dalam hitungan detik.'),
+            'primary_color' => $color('landing_primary_color', '#059669'),
+            'primary_hover_color' => $color('landing_primary_hover_color', '#047857'),
+            'whatsapp_number' => $whatsapp ?: '6289649159955',
+        ],
+    ]);
+})->name('home');
+
+Route::prefix('orang-tua/{tenant:slug}')->name('parent.')->group(function (): void {
+    Route::get('/', [ParentAccessController::class, 'login'])->name('login');
+    Route::post('/request-otp', [ParentAccessController::class, 'requestOtp'])->middleware('throttle:10,1')->name('request-otp');
+    Route::get('/verifikasi', [ParentAccessController::class, 'verifyPage'])->name('verify');
+    Route::post('/verifikasi', [ParentAccessController::class, 'verifyOtp'])->middleware('throttle:30,15')->name('verify-otp');
+    Route::get('/portofolio', [ParentAccessController::class, 'portfolio'])->name('portfolio');
+    Route::get('/foto/{report}/{aspect}/{index}', [ServePaudReportPhotoController::class, 'parent'])
+        ->whereNumber('report')
+        ->whereNumber('index')
+        ->name('photo');
+    Route::post('/keluar', [ParentAccessController::class, 'logout'])->name('logout');
 });
+
 Route::middleware(['auth'])->group(function () {
     Route::get('/paud/report/{report}/print', PrintPaudReportController::class)
         ->name('paud.report.print');
+    Route::get('/paud/report/{report}/photo/{aspect}/{index}', [ServePaudReportPhotoController::class, 'staff'])
+        ->whereNumber('report')
+        ->whereNumber('index')
+        ->name('paud.report.photo');
 });
 
 // Rute Demo 1-Klik (Kepala PAUD & Guru)
 Route::get('/demo/{role}', function (string $role) {
-    $email = $role === 'guru' ? 'demo.guru@raporpaud.id' : 'demo.kepala@raporpaud.id';
-    $user = User::where('email', $email)->first();
+    $email = $role === 'guru' ? 'demo.guru@raporpaud.id' : 'demo.operator@raporpaud.id';
+    $user = User::where('email', $email)->where('is_active', true)->with('tenant')->first();
 
     if (! $user) {
-        return redirect('/app')->with('error', 'Akun demo belum disiapkan.');
+        return redirect()->route('home')->with('error', 'Akun demo belum disiapkan.');
+    }
+
+    if (! $user->tenant || $user->tenant->slug !== Tenant::DEMO_TENANT_SLUG) {
+        return redirect()->route('home')->with('error', 'Akun demo belum terhubung ke lembaga demo.');
     }
 
     Auth::login($user);
     request()->session()->regenerate();
 
-    return redirect('/app/paud-demo-nusantara');
+    return redirect('/app/' . $user->tenant->slug);
 })->whereIn('role', ['kepala', 'guru'])->name('demo.login');
 
+
+
+Route::post('/keluar', function (Request $request) {
+    Auth::logout();
+    $request->session()->invalidate();
+    $request->session()->regenerateToken();
+
+    return redirect()->route('home');
+})->middleware('auth')->name('landing.logout');

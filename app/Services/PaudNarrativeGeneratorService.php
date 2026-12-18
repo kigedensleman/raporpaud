@@ -11,12 +11,17 @@ class PaudNarrativeGeneratorService
     public function generate(
         string $studentNickname,
         string $aspectLabel,
-        array $achievedPhrases,
-        array $developingPhrases = [],
+        array $learningGoals,
         ?string $evidence = null,
         bool $useAi = true
     ): array {
-        if (empty($achievedPhrases) && empty($developingPhrases) && empty($evidence)) {
+        $learningGoals = array_values(array_filter(
+            $learningGoals,
+            fn (array $goal): bool => (int) ($goal['sm'] ?? 0) > 0 || (int) ($goal['bm'] ?? 0) > 0,
+        ));
+        $evidence = $this->limitWords(trim((string) $evidence), 24);
+
+        if (empty($learningGoals) && $evidence === '') {
             return [
                 'text' => '',
                 'source' => 'empty',
@@ -24,7 +29,7 @@ class PaudNarrativeGeneratorService
         }
 
         if ($useAi && $this->isAiGloballyEnabled()) {
-            $prompt = $this->buildPrompt($studentNickname, $aspectLabel, $achievedPhrases, $developingPhrases, $evidence);
+            $prompt = $this->buildPrompt($studentNickname, $aspectLabel, $learningGoals, $evidence);
             $providers = $this->getOrderedProviders();
 
             foreach ($providers as $provider) {
@@ -33,13 +38,20 @@ class PaudNarrativeGeneratorService
                 }
 
                 try {
-                    $aiResult = $this->callProvider($provider, $prompt);
-                    if (! empty($aiResult)) {
-                        return [
-                            'text' => trim($aiResult),
-                            'source' => strtoupper($provider),
-                        ];
+                    $aiResult = trim((string) $this->callProvider($provider, $prompt));
+                    if ($aiResult === '') {
+                        continue;
                     }
+
+                    if ($this->wordCount($aiResult) > 110) {
+                        Log::warning("AI Provider [{$provider}] menghasilkan narasi lebih dari 110 kata; mencoba sumber berikutnya.");
+                        continue;
+                    }
+
+                    return [
+                        'text' => $aiResult,
+                        'source' => strtoupper($provider),
+                    ];
                 } catch (\Throwable $e) {
                     Log::warning("AI Provider [{$provider}] gagal/limit: " . $e->getMessage());
                     continue;
@@ -48,7 +60,7 @@ class PaudNarrativeGeneratorService
         }
 
         return [
-            'text' => $this->generateFromTemplate($studentNickname, $achievedPhrases, $developingPhrases, $evidence),
+            'text' => $this->generateFromTemplate($studentNickname, $learningGoals, $evidence),
             'source' => 'Templat Otomatis',
         ];
     }
@@ -169,27 +181,34 @@ Aturan Wajib:
     protected function buildPrompt(
         string $nickname,
         string $aspectLabel,
-        array $achieved,
-        array $developing,
+        array $learningGoals,
         ?string $evidence
     ): string {
-        $achievedText = ! empty($achieved) ? implode('; ', $achieved) : '-';
-        $developingText = ! empty($developing) ? implode('; ', $developing) : '-';
-        $evidenceText = ! empty($evidence) ? $evidence : '-';
+        $goalLines = [];
+        foreach ($learningGoals as $goal) {
+            $title = trim((string) ($goal['title'] ?? 'Tujuan Pembelajaran'));
+            $basis = trim((string) ($goal['basis'] ?? 'Tujuan Pembelajaran'));
+            $subElement = trim((string) ($goal['sub_element'] ?? ''));
+            $context = $subElement !== '' ? " (Subelemen: {$subElement})" : '';
+            $sm = (int) ($goal['sm'] ?? 0);
+            $bm = (int) ($goal['bm'] ?? 0);
+            $assessed = (int) ($goal['assessed'] ?? ($sm + $bm));
+            $total = (int) ($goal['total'] ?? $assessed);
+            $unassessed = max(0, $total - $assessed);
 
-        return "Anda adalah guru PAUD profesional di Indonesia yang menyusun narasi rapor Kurikulum Merdeka.
-Susunlah 1 paragraf narasi rapor yang hangat, positif, empatik, dan alami untuk orang tua murid berdasarkan data berikut:
-- Nama Panggilan Anak: Ananda {$nickname}
-- Elemen Capaian: {$aspectLabel}
-- Kemampuan yang Sudah Berkembang Baik: {$achievedText}
-- Bukti Perilaku/Kegiatan Nyata di Kelas: {$evidenceText}
-- Kemampuan yang Masih Perlu Stimulasi/Bimbingan: {$developingText}
+            $goalLines[] = "- {$basis}: {$title}{$context}; SM {$sm}, BM {$bm}, belum dinilai {$unassessed}";
+        }
 
-Aturan Wajib:
-1. Sapa anak dengan sebutan 'Ananda {$nickname}'.
-2. Jangan mengarang fakta atau kegiatan baru di luar data di atas.
-3. Gabungkan apresiasi kemampuan yang sudah muncul, bukti nyata (jika ada), dan saran dukungan positif di rumah untuk kemampuan yang masih perlu stimulasi.
-4. Panjang tulisan maksimal 110 kata dalam bahasa Indonesia baku yang mengalir lembut (tanpa poin/bullet, langsung paragraf utuh).";
+        $goalsText = $goalLines !== [] ? implode("\n", $goalLines) : '- Belum ada ceklis TP';
+        $evidenceText = filled($evidence) ? $evidence : '-';
+
+        return "Anda adalah guru PAUD profesional di Indonesia yang menyusun narasi rapor Kurikulum Merdeka.\n"
+            . "Susun satu paragraf yang hangat, jelas, dan mudah dipahami orang tua berdasarkan ringkasan berikut.\n"
+            . "Nama panggilan: Ananda {$nickname}.\n"
+            . "Elemen: {$aspectLabel}.\n"
+            . "Ringkasan per Tujuan Pembelajaran (TP):\n{$goalsText}\n"
+            . "Bukti kegiatan nyata: {$evidenceText}\n\n"
+            . "Aturan: maksimal 110 kata; jangan menyalin atau menyebut satu per satu indikator ATP; gabungkan capaian SM dan hal yang masih perlu stimulasi BM pada tingkat TP; jangan menganggap indikator yang belum dinilai sebagai sudah tercapai; jangan mengarang fakta; gunakan bahasa Indonesia baku, empatik, satu paragraf tanpa bullet.";
     }
 
     protected function callProvider(string $provider, string $prompt): ?string
@@ -275,27 +294,71 @@ throw new \Exception('HTTP ' . $response->status() . ' - ' . ($response->json('e
 }
 return $response->json('choices.0.message.content');
 }
-protected function generateFromTemplate(
-string $nickname,
-array $achieved,
-array $developing,
-?string $evidence
-): string {
-$sentences = [];
-if (! empty($achieved)) {
-$joined = $this->joinIndonesianList($achieved);
-$sentences[] = "Pada semester ini, Ananda {$nickname} menunjukkan perkembangan yang baik dalam {$joined}.";
+protected function generateFromTemplate(string $nickname, array $learningGoals, ?string $evidence): string
+{
+    $mixed = [];
+    $achieved = [];
+    $developing = [];
+
+    foreach ($learningGoals as $goal) {
+        $title = $this->shortenLabel((string) ($goal['title'] ?? 'Tujuan Pembelajaran'), 7);
+        $sm = (int) ($goal['sm'] ?? 0);
+        $bm = (int) ($goal['bm'] ?? 0);
+
+        if ($sm > 0 && $bm > 0) {
+            $mixed[] = $title;
+        } elseif ($sm > 0) {
+            $achieved[] = $title;
+        } elseif ($bm > 0) {
+            $developing[] = $title;
+        }
+    }
+
+    // Keep fallback narratives short enough for printed report sections.
+    $mixed = array_slice(array_unique($mixed), 0, 2);
+    $achieved = array_slice(array_unique($achieved), 0, 2);
+    $developing = array_slice(array_unique($developing), 0, 2);
+    $sentences = [];
+
+    if ($mixed !== []) {
+        $sentences[] = "Ananda {$nickname} mulai menunjukkan perkembangan dalam {$this->joinIndonesianList($mixed)}, sementara beberapa indikator masih perlu distimulasi.";
+    }
+    if ($achieved !== []) {
+        $sentences[] = "Ananda {$nickname} menunjukkan perkembangan pada tujuan pembelajaran tentang {$this->joinIndonesianList($achieved)}.";
+    }
+    if ($developing !== []) {
+        $sentences[] = "Ananda {$nickname} masih perlu didampingi dalam tujuan pembelajaran tentang {$this->joinIndonesianList($developing)}.";
+    }
+    if (filled($evidence)) {
+        $sentences[] = "Hal ini tampak saat {$this->limitWords($evidence, 24)}.";
+    }
+
+    return $this->limitWords(implode(' ', $sentences), 110);
 }
-if (! empty($evidence)) {
-$cleanEvidence = rtrim(trim($evidence), '.');
-$sentences[] = "Hal ini tampak nyata ketika Ananda {$cleanEvidence}.";
+
+protected function shortenLabel(string $label, int $maxWords): string
+{
+    return $this->limitWords(trim($label), $maxWords);
 }
-if (! empty($developing)) {
-$joinedDev = $this->joinIndonesianList($developing);
-$sentences[] = "Di semester mendatang, orang tua dan guru dapat terus mendampingi serta memberi stimulasi agar Ananda {$nickname} semakin percaya diri dalam {$joinedDev}.";
+
+protected function wordCount(string $text): int
+{
+    preg_match_all('/\S+/u', trim($text), $matches);
+
+    return count($matches[0]);
 }
-return implode(' ', $sentences);
+
+protected function limitWords(string $text, int $limit): string
+{
+    $words = preg_split('/\s+/u', trim($text), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+    if (count($words) <= $limit) {
+        return trim($text);
+    }
+
+    return rtrim(implode(' ', array_slice($words, 0, $limit)), ' ,;:-') . '…';
 }
+
 protected function joinIndonesianList(array $items): string
 {
 $items = array_values(array_filter($items));

@@ -17,7 +17,7 @@ class SystemSetting extends Model
             return static::where('key', $key)->value('value');
         });
 
-        if (empty($val)) {
+        if ($val === null || $val === '') {
             return $default;
         }
 

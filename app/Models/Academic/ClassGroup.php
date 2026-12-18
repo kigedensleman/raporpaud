@@ -3,6 +3,7 @@
 namespace App\Models\Academic;
 
 use App\Models\Core\Tenant;
+use App\Models\Concerns\PreventsDemoTenantDeletion;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -10,6 +11,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ClassGroup extends Model
 {
+    use PreventsDemoTenantDeletion;
+
     protected $guarded = [];
 
     public function tenant(): BelongsTo

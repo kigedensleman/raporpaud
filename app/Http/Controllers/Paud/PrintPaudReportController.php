@@ -16,7 +16,7 @@ class PrintPaudReportController extends Controller
             abort(403, 'Anda tidak memiliki akses ke dokumen rapor ini.');
         }
 
-        $report->load(['tenant', 'academicPeriod', 'student.classGroup.homeroomTeacher']);
+        $report->load(['tenant', 'academicPeriod', 'student.classGroup.homeroomTeacher', 'reviewedBy']);
         $tenant = $report->tenant;
         $student = $report->student;
 
@@ -104,8 +104,8 @@ class PrintPaudReportController extends Controller
         } else {
             $relativePath = ltrim($relativePath, '/');
             $possiblePaths = [
-                storage_path('app/public/' . $relativePath),
                 storage_path('app/private/' . $relativePath),
+                storage_path('app/public/' . $relativePath),
                 public_path($relativePath),
             ];
 

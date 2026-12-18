@@ -7,6 +7,7 @@ use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 
 class PaudReportsTable
@@ -28,16 +29,33 @@ class PaudReportsTable
                     ->label('Status')
                     ->badge()
                     ->color(fn (string $state): string => match ($state) {
-                        'draft' => 'warning',
+                        'draft' => 'gray',
+                        'submitted' => 'info',
+                        'changes_requested' => 'warning',
                         'published' => 'success',
+                        default => 'gray',
                     })
                     ->formatStateUsing(fn (string $state): string => match ($state) {
                         'draft' => 'Draf',
+                        'submitted' => 'Menunggu Tinjauan',
+                        'changes_requested' => 'Perlu Revisi',
                         'published' => 'Final',
+                        default => ucfirst(str_replace('_', ' ', $state)),
                     }),
             ])
+            ->filters([
+                SelectFilter::make('status')
+                    ->label('Status Rapor')
+                    ->options([
+                        'draft' => 'Draf',
+                        'submitted' => 'Menunggu Tinjauan',
+                        'changes_requested' => 'Perlu Revisi',
+                        'published' => 'Final',
+                    ]),
+            ])
             ->recordActions([
-                EditAction::make(),
+                EditAction::make()->visible(fn (PaudReport $record): bool => auth()->user()?->role === 'tenant_admin'
+                    || in_array($record->status, ['draft', 'changes_requested'], true)),
                 Action::make('print_pdf')
                     ->label('Cetak PDF')
                     ->icon(Heroicon::OutlinedPrinter)

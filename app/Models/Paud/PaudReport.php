@@ -5,11 +5,15 @@ namespace App\Models\Paud;
 use App\Models\Academic\AcademicPeriod;
 use App\Models\Academic\Student;
 use App\Models\Core\Tenant;
+use App\Models\User;
+use App\Models\Concerns\PreventsDemoTenantDeletion;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class PaudReport extends Model
 {
+    use PreventsDemoTenantDeletion;
+
     protected $guarded = [];
 
 protected $casts = [
@@ -20,6 +24,8 @@ protected $casts = [
     'habits_photos' => 'array',
     'atp_checklist' => 'array',
     'generator_state' => 'array',
+    'submitted_at' => 'datetime',
+    'reviewed_at' => 'datetime',
 ];
 
     public function tenant(): BelongsTo
@@ -35,5 +41,10 @@ protected $casts = [
     public function student(): BelongsTo
     {
         return $this->belongsTo(Student::class);
+    }
+
+    public function reviewedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'reviewed_by');
     }
 }

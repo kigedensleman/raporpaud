@@ -24,15 +24,17 @@ class SchoolStatsOverview extends BaseWidget
 
         $activePeriod = AcademicPeriod::where('tenant_id', $tenant->id)->where('is_active', true)->first();
         $publishedReports = 0;
+        $submittedReports = 0;
         if ($activePeriod) {
             $reportQuery = PaudReport::where('tenant_id', $tenant->id)
-                ->where('academic_period_id', $activePeriod->id)
-                ->where('status', 'published');
+                ->where('academic_period_id', $activePeriod->id);
 
             if ($user->role === 'teacher') {
                 $reportQuery->whereHas('student.classGroup', fn ($q) => $q->where('homeroom_teacher_id', $user->id));
             }
-            $publishedReports = $reportQuery->count();
+
+            $publishedReports = (clone $reportQuery)->where('status', 'published')->count();
+            $submittedReports = (clone $reportQuery)->where('status', 'submitted')->count();
         }
 
         $subStatus = $tenant->subscription_ends_at
@@ -44,7 +46,9 @@ class SchoolStatsOverview extends BaseWidget
                 ->description($user->role === 'teacher' ? 'Murid di kelas Anda' : 'Total seluruh kelas')
                 ->color('info'),
             Stat::make('Progres Rapor Final', "{$publishedReports} / {$studentCount} Selesai")
-                ->description($activePeriod ? "{$activePeriod->academic_year} - {$activePeriod->name}" : 'Belum ada periode aktif')
+                ->description($activePeriod
+                    ? "{$activePeriod->academic_year} - {$activePeriod->name} · {$submittedReports} menunggu tinjauan"
+                    : 'Belum ada periode aktif')
                 ->color($publishedReports >= $studentCount && $studentCount > 0 ? 'success' : 'warning'),
             Stat::make('Status Layanan', $tenant->hasActiveSubscription() ? 'Aktif' : 'Berakhir')
                 ->description($subStatus)

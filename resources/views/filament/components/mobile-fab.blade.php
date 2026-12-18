@@ -435,6 +435,31 @@
     }
 }
 
+/* Form ceklis ATP: kelompok TP mudah dibaca dan opsi nyaman disentuh di HP. */
+@media (max-width: 640px) {
+    .paud-atp-goal-card .fi-section-header {
+        align-items: flex-start !important;
+    }
+
+    .paud-atp-goal-card .fi-section-heading,
+    .paud-atp-goal-card .fi-section-description {
+        line-height: 1.45 !important;
+        overflow-wrap: anywhere !important;
+    }
+
+    .paud-atp-indicator .fi-fo-radio {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        gap: 0.25rem 0.9rem !important;
+    }
+
+    .paud-atp-indicator .fi-fo-radio label {
+        min-height: 44px !important;
+        align-items: center !important;
+        display: inline-flex !important;
+    }
+}
+
 </style>
 
 @php

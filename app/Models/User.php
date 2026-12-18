@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Core\Tenant;
+use App\Models\Concerns\PreventsDemoTenantDeletion;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasTenants;
 use Filament\Panel;
@@ -15,6 +16,7 @@ use Illuminate\Support\Collection;
 class User extends Authenticatable implements FilamentUser, HasTenants
 {
     use Notifiable;
+    use PreventsDemoTenantDeletion;
 
     protected $guarded = [];
 

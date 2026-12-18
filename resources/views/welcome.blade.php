@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>Rapor Digital PAUD — Kurikulum Merdeka &amp; Asisten Narasi Cerdas</title>
+    <title>{{ $landing['brand_name'] }} — Kurikulum Merdeka &amp; Asisten Narasi Cerdas</title>
     <meta name="description" content="Susun narasi rapor PAUD Kurikulum Merdeka lebih cepat, hangat, dan siap cetak A4 PDF lengkap dengan dokumentasi foto kegiatan anak.">
 
     <!-- Pratinjau saat tautan dibagikan ke grup WhatsApp / Media Sosial -->
     <meta property="og:type" content="website">
-    <meta property="og:title" content="Rapor Digital PAUD — Susun Narasi Rapor Lebih Cepat">
+    <meta property="og:title" content="{{ $landing['brand_name'] }} — Susun Narasi Rapor Lebih Cepat">
     <meta property="og:description" content="Cukup centang indikator capaian pembelajaran Fase Fondasi, narasi hangat otomatis tersusun & siap unduh PDF A4. Coba demo gratis!">
 
     <!-- Font ramah & modern (tetap cepat dengan fallback sistem) -->
@@ -18,10 +18,10 @@
 
     <style>
         :root {
+            --emerald-600: {{ $landing['primary_color'] }};
+            --emerald-700: {{ $landing['primary_hover_color'] }};
             --emerald-50: #ecfdf5;
             --emerald-100: #d1fae5;
-            --emerald-600: #059669;
-            --emerald-700: #047857;
             --sky-50: #f0f9ff;
             --sky-100: #e0f2fe;
             --sky-600: #0284c7;
@@ -128,6 +128,7 @@
             font-weight: 800; font-size: 18px;
             box-shadow: 0 4px 10px rgba(5, 150, 105, 0.25);
         }
+        .brand-logo-image { width: 38px; height: 38px; object-fit: contain; border-radius: 10px; }
         .brand-title { font-weight: 800; font-size: 18px; color: var(--slate-900); letter-spacing: -0.02em; }
         .brand-badge {
             font-size: 11px; font-weight: 700;
@@ -136,6 +137,8 @@
         }
         .nav-links { display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 600; color: var(--slate-600); }
         .nav-links a:hover { color: var(--emerald-600); }
+        .nav-auth-form { display: inline-flex; }
+        .landing-alert { position: relative; z-index: 60; padding: 10px 18px; text-align: center; background: #fff7ed; color: #9a3412; border-bottom: 1px solid #fed7aa; font-weight: 600; }
 
         /* Hero 2-Kolom + Pattern Halus */
         .hero {
@@ -512,12 +515,22 @@
 </head>
 <body>
 
+    @if (session('error'))
+        <div class="landing-alert" role="alert">{{ session('error') }}</div>
+    @endif
+
     <header>
         <div class="nav-wrap">
             <a href="#beranda" class="brand">
-                <div class="brand-logo">R</div>
-                <span class="brand-title">RaporPAUD</span>
-                <span class="brand-badge">Kurikulum Merdeka</span>
+                @if (filled($landing['logo_url']))
+                    <img class="brand-logo-image" src="{{ $landing['logo_url'] }}" alt="Logo {{ $landing['brand_name'] }}">
+                @else
+                    <div class="brand-logo">{{ $landing['logo_text'] }}</div>
+                @endif
+                <span class="brand-title">{{ $landing['brand_name'] }}</span>
+                @if (filled($landing['brand_badge']))
+                    <span class="brand-badge">{{ $landing['brand_badge'] }}</span>
+                @endif
             </a>
             <nav class="nav-links" aria-label="Navigasi utama">
                 <a href="#fitur">Fitur</a>
@@ -525,7 +538,14 @@
                 <a href="#demo">Coba Demo</a>
                 <a href="#faq">FAQ</a>
             </nav>
-            <a href="{{ url('/app') }}" class="btn btn-primary btn-sm">Login Sekolah &rarr;</a>
+            @auth
+                <form method="POST" action="{{ route('landing.logout') }}" class="nav-auth-form">
+                    @csrf
+                    <button type="submit" class="btn btn-primary btn-sm">Keluar</button>
+                </form>
+            @else
+                <a href="{{ url('/app/login') }}" class="btn btn-primary btn-sm">Login Sekolah &rarr;</a>
+            @endauth
         </div>
     </header>
 
@@ -536,15 +556,13 @@
                 <div>
                     <span class="hero-pill">
                         <span class="hero-dot"></span>
-                        Untuk KB, TK, RA &amp; SPS se-Indonesia
+                        {{ $landing['hero_pill'] }}
                     </span>
-                    <h1>Susun Narasi Rapor PAUD Lebih <span class="highlight">Cepat, Hangat,</span> dan Siap Cetak</h1>
-                    <p class="hero-desc">
-                        Tak perlu lagi lembur mengetik narasi rapor satu per satu. Cukup centang indikator capaian pembelajaran anak, biarkan asisten cerdas merangkai paragraf alami, unggah foto kegiatan, lalu unduh buku rapor PDF dalam hitungan detik.
-                    </p>
+                    <h1>{{ $landing['hero_title'] }}</h1>
+                    <p class="hero-desc">{{ $landing['hero_description'] }}</p>
                     <div class="hero-actions">
                         <a href="#demo" class="btn btn-primary">Coba Demo Gratis &rarr;</a>
-                        <a href="https://wa.me/6289649159955?text=Halo%20Admin%2C%20saya%20tertarik%20mendaftarkan%20lembaga%20PAUD%20kami%20untuk%20uji%20coba%20Rapor%20Digital%20PAUD."
+                        <a href="https://wa.me/{{ $landing['whatsapp_number'] }}?text=Halo%20Admin%2C%20saya%20tertarik%20mendaftarkan%20lembaga%20PAUD%20kami%20untuk%20uji%20coba%20Rapor%20Digital%20PAUD."
                            target="_blank" rel="noopener noreferrer" class="btn btn-outline">
                             Daftar Lembaga Baru
                         </a>
@@ -766,7 +784,7 @@
                     <h2>Siap Menghemat Waktu Penyusunan Rapor Semester Ini?</h2>
                     <p>Coba ruang demo sekarang atau hubungi admin untuk mendaftarkan KB, TK, RA, maupun SPS Anda.</p>
                     <div class="cta-actions">
-                        <a href="https://wa.me/6289649159955?text=Halo%20Admin%2C%20saya%20tertarik%20mendaftarkan%20lembaga%20PAUD%20kami%20untuk%20uji%20coba%20Rapor%20Digital%20PAUD."
+                        <a href="https://wa.me/{{ $landing['whatsapp_number'] }}?text=Halo%20Admin%2C%20saya%20tertarik%20mendaftarkan%20lembaga%20PAUD%20kami%20untuk%20uji%20coba%20Rapor%20Digital%20PAUD."
                            target="_blank" rel="noopener noreferrer" class="btn btn-white">
                             Daftar via WhatsApp &rarr;
                         </a>
@@ -941,14 +959,6 @@
             updateActiveOnScroll();
         })();
 
-      <script>
-        (function () {
-            var s = document.createElement('script');
-            s.defer = true;
-            s.src = 'https://' + 'cdn.jsdelivr.net' + '/npm/alpinejs@3.14.8/dist/cdn.min.js';
-            document.head.appendChild(s);
-        })();
     </script>
-    @include('filament.components.mobile-fab')
 </body>
 </html>

@@ -64,7 +64,7 @@ class StudentForm
                         FileUpload::make('photo_path')
                             ->label('Pas Foto Anak (3x4)')
                             ->image()
-                            ->disk('public')
+                            ->disk('local')
                             ->directory('students/photos')
                             ->imageResizeMode('contain')
                             ->imageResizeTargetWidth('400'),
@@ -86,7 +86,7 @@ class StudentForm
                         TextInput::make('mother_name')->label('Nama Ibu'),
                         TextInput::make('father_job')->label('Pekerjaan Ayah'),
                         TextInput::make('mother_job')->label('Pekerjaan Ibu'),
-                        TextInput::make('parent_phone')->label('No. Telepon / WhatsApp Orang Tua'),
+                        TextInput::make('parent_phone')->label('No. Telepon / WhatsApp Orang Tua')->tel()->helperText('Gunakan nomor WhatsApp aktif; format 08..., +62..., atau 62... diterima.'),
                         TextInput::make('address_street')->label('Alamat Jalan / Blok / RT-RW'),
                         TextInput::make('address_village')->label('Desa / Kelurahan'),
                         TextInput::make('address_district')->label('Kecamatan'),

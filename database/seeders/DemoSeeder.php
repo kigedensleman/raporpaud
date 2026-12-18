@@ -31,28 +31,41 @@ class DemoSeeder extends Seeder
             ]
         );
 
-        // 2. Buat Akun Operator Sekolah Demo & Guru Demo
-        $headmaster = User::firstOrCreate(
-            ['email' => 'demo.operator@raporpaud.id'],
-            [
-                'tenant_id' => $tenant->id,
-                'name' => 'Operator PAUD Demo',
-                'role' => 'tenant_admin',
-                'password' => Hash::make('demo12345'),
-                'is_active' => true,
-            ]
-        );
+        // Ruang demo harus selalu dapat diakses tanpa masa sewa.
+        $tenant->forceFill([
+            'is_active' => true,
+            'subscription_ends_at' => null,
+        ])->save();
 
-        $teacher = User::firstOrCreate(
-            ['email' => 'demo.guru@raporpaud.id'],
-            [
+        // 2. Pastikan akun operator dan guru demo tersedia serta aktif.
+        // Akun bernama demo tidak boleh mengambil alih akun yang sudah dipakai tenant lain.
+        $ensureDemoUser = static function (string $email, string $name, string $role) use ($tenant): User {
+            $user = User::firstOrNew(['email' => $email]);
+
+            if ($user->exists && (
+                $user->role === 'super_admin'
+                || ($user->tenant_id !== null && (int) $user->tenant_id !== (int) $tenant->id)
+            )) {
+                throw new \RuntimeException("Email akun demo {$email} sudah digunakan di luar lembaga demo.");
+            }
+
+            if (! $user->exists) {
+                $user->password = Hash::make('demo12345');
+            }
+
+            $user->fill([
                 'tenant_id' => $tenant->id,
-                'name' => 'Nurlaila, S.Pd.',
-                'role' => 'teacher',
-                'password' => Hash::make('demo12345'),
+                'name' => $name,
+                'role' => $role,
                 'is_active' => true,
-            ]
-        );
+            ]);
+            $user->save();
+
+            return $user;
+        };
+
+        $headmaster = $ensureDemoUser('demo.operator@raporpaud.id', 'Operator PAUD Demo', 'tenant_admin');
+        $teacher = $ensureDemoUser('demo.guru@raporpaud.id', 'Nurlaila, S.Pd.', 'teacher');
 
         // 3. Buat Tahun Ajaran & Rombel Kelas Demo
         $period = AcademicPeriod::firstOrCreate(

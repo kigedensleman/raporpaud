@@ -4,8 +4,10 @@ namespace App\Providers\Filament;
 
 use App\Filament\App\Pages\EditTenantProfile;
 use App\Filament\App\Widgets\SchoolStatsOverview;
+use App\Filament\App\Widgets\SchoolSetupChecklist;
 use App\Http\Middleware\CheckTenantSubscription;
 use App\Models\Core\Tenant;
+use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -35,6 +37,12 @@ class AppPanelProvider extends PanelProvider
             ->path('app')
             ->login()
             ->profile()
+            ->userMenuItems([
+                'logout' => fn (Action $action): Action => $action
+                    ->label('Keluar')
+                    ->url(route('landing.logout'))
+                    ->postToUrl(),
+            ])
             ->tenant(Tenant::class, slugAttribute: 'slug')
             ->tenantProfile(EditTenantProfile::class)
             ->colors([
@@ -50,8 +58,13 @@ class AppPanelProvider extends PanelProvider
             ->discoverWidgets(in: app_path('Filament/App/Widgets'), for: 'App\\Filament\\App\\Widgets')
             ->widgets([
                 AccountWidget::class,
+                SchoolSetupChecklist::class,
                 SchoolStatsOverview::class,
             ])
+            ->renderHook(
+                PanelsRenderHook::HEAD_END,
+                fn (): View => view('filament.components.app-theme'),
+            )
             ->renderHook(
                 PanelsRenderHook::BODY_END,
                 fn (): View => view('filament.components.mobile-fab'),
@@ -62,33 +75,34 @@ class AppPanelProvider extends PanelProvider
                     '<div class="paud-mobile-topbar-title">' . e(Filament::getTenant()?->name ?? 'Rapor PAUD') . '</div>'
                 ),
             )
-// Tambahkan di dalam metode panel(Panel $panel) pada AppPanelProvider.php:
-->renderHook(
-    PanelsRenderHook::PAGE_START,
-    function () {
-        if (! request()->routeIs('filament.app.pages.dashboard') || ! Filament::getTenant()) {
-            return '';
-        }
+            ->renderHook(
+                PanelsRenderHook::TOPBAR_END,
+                fn (): View => view('filament.components.app-logout'),
+            )
+            ->renderHook(
+                PanelsRenderHook::PAGE_START,
+                function () {
+                    if (! request()->routeIs('filament.app.pages.dashboard') || ! Filament::getTenant()) {
+                        return '';
+                    }
 
-        $tenantName = e(Filament::getTenant()->name);
-        $userName = e(auth()->user()?->name ?? 'Bapak/Ibu');
-        $roleLabel = auth()->user()?->role === 'tenant_admin' ? 'Operator / Admin Sekolah' : 'Guru Kelas';
-        $raporUrl = \App\Filament\App\Resources\Paud\PaudReports\PaudReportResource::getUrl('index');
+                    $tenantName = e(Filament::getTenant()->name);
+                    $userName = e(auth()->user()?->name ?? 'Bapak/Ibu');
+                    $roleLabel = auth()->user()?->role === 'tenant_admin' ? 'Operator / Admin Sekolah' : 'Guru Kelas';
+                    $raporUrl = \App\Filament\App\Resources\Paud\PaudReports\PaudReportResource::getUrl('index');
 
-        return new HtmlString("
-            <div class='paud-welcome-banner'>
-                <div>
-                    <div style='font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;opacity:0.85;margin-bottom:4px;'>
-                        {$tenantName} &bull; {$roleLabel}
-                    </div>
-                    <h2>Selamat Datang, {$userName}!</h2>
-                    <p>Kelola capaian pembelajaran anak dan susun narasi rapor Kurikulum Merdeka dengan mudah.</p>
-                </div>
-                <a href='{$raporUrl}' class='paud-banner-cta'>Buka Rapor PAUD &rarr;</a>
-            </div>
-        ");
-    },
-)
+                    return new HtmlString("
+                        <div class='paud-welcome-banner'>
+                            <div>
+                                <div class='paud-welcome-eyebrow'>{$tenantName} &bull; {$roleLabel}</div>
+                                <h2>Selamat Datang, {$userName}!</h2>
+                                <p>Kelola capaian pembelajaran anak dan susun narasi rapor Kurikulum Merdeka dengan mudah.</p>
+                            </div>
+                            <a href='{$raporUrl}' class='paud-banner-cta'>Buka Rapor PAUD &rarr;</a>
+                        </div>
+                    ");
+                },
+            )
             ->middleware([
                 DisableBladeIconComponents::class,
                 EncryptCookies::class,

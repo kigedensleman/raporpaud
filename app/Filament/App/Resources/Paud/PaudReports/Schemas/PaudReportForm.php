@@ -4,6 +4,7 @@ namespace App\Filament\App\Resources\Paud\PaudReports\Schemas;
 
 use App\Models\Academic\Student;
 use App\Models\Paud\PaudLearningObjective;
+use App\Services\PaudLearningGoalSummaryBuilder;
 use App\Services\PaudNarrativeGeneratorService;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -28,7 +29,6 @@ class PaudReportForm
         $tenant = Filament::getTenant();
 
         $tabs = [
-            // TAB 1: IDENTITAS RAPOR (SELALU AKTIF)
             Tab::make('1. Data Murid & Periode')
                 ->schema([
                     Select::make('academic_period_id')
@@ -59,17 +59,27 @@ class PaudReportForm
                         ->live()
                         ->required(),
                     Select::make('status')
-                        ->label('Status Rapor')
+                        ->label('Status Alur Rapor')
                         ->options([
-                            'draft' => 'Draf (Masih Diedit)',
-                            'published' => 'Final (Siap Cetak)',
+                            'draft' => 'Draf',
+                            'submitted' => 'Menunggu Tinjauan Kepala Sekolah',
+                            'changes_requested' => 'Perlu Revisi',
+                            'published' => 'Final dan Terkunci',
                         ])
                         ->default('draft')
-                        ->required(),
-                ])->columns(3),
+                        ->disabled()
+                        ->dehydrated(false),
+                    Textarea::make('review_note')
+                        ->label('Catatan Revisi dari Kepala Sekolah')
+                        ->rows(3)
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->visible(fn (Get $get): bool => filled($get('review_note')))
+                        ->columnSpanFull(),
+                ])
+                ->columns(['default' => 1, 'md' => 3]),
         ];
 
-        // TAB ELEMEN SESUAI SAKLAR LEMBAGA
         if ($tenant->isReportSectionEnabled('enable_religion_moral', true)) {
             $tabs[] = self::buildAspectTab('Agama & Budi Pekerti', 'religion_moral', 'Nilai Agama dan Budi Pekerti', 'religion_moral_narrative', 'religion_moral_photos', $tenant->isReportSectionEnabled('enable_atp_checklist', true));
         }
@@ -90,7 +100,6 @@ class PaudReportForm
             $tabs[] = self::buildAspectTab('Projek P5', 'p5', 'Projek Penguatan Profil Pelajar Pancasila (P5)', 'p5_narrative', 'p5_photos', false);
         }
 
-        // TAB PENUTUP: FISIK, ABSENSI & REFLEKSI
         $closingFields = [];
         if ($tenant->isReportSectionEnabled('enable_physical_attendance', true)) {
             $closingFields[] = TextInput::make('height_cm')->label('Tinggi Badan (cm)')->numeric()->suffix('cm');
@@ -115,7 +124,7 @@ class PaudReportForm
         if (! empty($closingFields)) {
             $tabs[] = Tab::make('Fisik, Absensi & Refleksi')
                 ->schema($closingFields)
-                ->columns(3);
+                ->columns(['default' => 1, 'sm' => 2, 'lg' => 3]);
         }
 
         return $schema->components([
@@ -133,121 +142,189 @@ class PaudReportForm
         string $photoField,
         bool $showAtpChecklist = true
     ): Tab {
-        $tenantId = auth()->user()?->tenant_id;
+        $tenantId = Filament::getTenant()?->id;
 
         $objectives = PaudLearningObjective::withoutGlobalScopes()
             ->where('aspect', $aspectKey)
             ->where('is_active', true)
-            ->where(function ($q) use ($tenantId) {
-                $q->whereNull('tenant_id');
+            ->where(function ($query) use ($tenantId) {
+                $query->whereNull('tenant_id');
                 if ($tenantId) {
-                    $q->orWhere('tenant_id', $tenantId);
+                    $query->orWhere('tenant_id', $tenantId);
                 }
             })
+            ->orderBy('id')
             ->get();
 
-        // Bangun daftar pilihan Radio SM (Sudah Muncul) / BM (Belum Muncul) per indikator ATP
-        $checklistInputs = [];
-        foreach ($objectives as $obj) {
-            $checklistInputs[] = Radio::make("atp_checklist.{$aspectKey}.{$obj->id}")
-                ->label($obj->phrase)
-                ->options([
-                    'SM' => 'SM (Sudah Muncul)',
-                    'BM' => 'BM (Belum Muncul)',
-                ])
-                ->inline()
-                ->inlineLabel(false);
+        $goalSections = [];
+        if ($showAtpChecklist) {
+            $groups = $objectives->groupBy(function (PaudLearningObjective $objective): string {
+                $subElement = trim((string) $objective->sub_element);
+                $learningGoal = trim((string) $objective->learning_goal);
+
+                return mb_strtolower($subElement . '|' . ($learningGoal ?: ($subElement ?: $objective->phrase)));
+            });
+
+            foreach ($groups as $group) {
+                $first = $group->first();
+                $subElement = trim((string) $first->sub_element);
+                $learningGoal = trim((string) $first->learning_goal);
+                $groupTitle = $learningGoal !== ''
+                    ? 'Tujuan Pembelajaran: ' . $learningGoal
+                    : ($subElement !== '' ? 'Subelemen: ' . $subElement : 'Indikator Capaian');
+
+                $indicators = [];
+                foreach ($group as $objective) {
+                    $indicators[] = Radio::make("atp_checklist.{$aspectKey}.{$objective->id}")
+                        ->label($objective->phrase)
+                        ->options([
+                            'BM' => 'Belum Muncul (BM)',
+                            'SM' => 'Sudah Muncul (SM)',
+                        ])
+                        ->inline()
+                        ->inlineLabel(false)
+                        ->columnSpanFull()
+                        ->extraAttributes(['class' => 'paud-atp-indicator']);
+                }
+
+                $description = $subElement !== ''
+                    ? "Subelemen: {$subElement} · {$group->count()} indikator ATP"
+                    : "{$group->count()} indikator ATP";
+
+                $goalSections[] = Section::make($groupTitle)
+                    ->description($description)
+                    ->schema($indicators)
+                    ->columns(1)
+                    ->collapsible()
+                    ->collapsed()
+                    ->extraAttributes(['class' => 'paud-atp-goal-card']);
+            }
         }
 
         $evidenceField = "generator_state.{$aspectKey}.evidence";
 
-        $runGenerator = function (Get $get, Set $set, bool $useAi) use ($objectives, $aspectKey, $evidenceField, $narrativeField, $aspectLabel) {
+        $runGenerator = function (Get $get, Set $set, bool $useAi) use ($objectives, $aspectKey, $evidenceField, $narrativeField, $aspectLabel, $showAtpChecklist) {
             $studentId = $get('student_id');
             if (! $studentId) {
-                Notification::make()->title('Pilih Nama Peserta Didik di Tab 1 terlebih dahulu.')->warning()->send();
+                Notification::make()
+                    ->title('Pilih peserta didik terlebih dahulu.')
+                    ->body('Buka tab Data Murid & Periode, lalu pilih nama murid.')
+                    ->warning()
+                    ->send();
                 return;
             }
 
-            $student = Student::find($studentId);
-            $nickname = filled($student?->nickname) ? trim($student->nickname) : trim($student->full_name);
+            $studentQuery = Student::query()
+                ->where('tenant_id', Filament::getTenant()?->id)
+                ->whereKey($studentId);
 
-            $achieved = [];
-            $developing = [];
-
-            foreach ($objectives as $obj) {
-                $status = $get("atp_checklist.{$aspectKey}.{$obj->id}");
-                // Ubah "Murid mengenal..." menjadi frasa kecil "mengenal..." agar mengalir alami
-                $cleanPhrase = lcfirst(rtrim(preg_replace('/^Murid\s+/i', '', trim($obj->phrase)), '.'));
-
-                if ($status === 'SM') {
-                    $achieved[] = $cleanPhrase;
-                } elseif ($status === 'BM') {
-                    $developing[] = $cleanPhrase;
-                }
+            $user = auth()->user();
+            if ($user?->role === 'teacher') {
+                $studentQuery->whereHas('classGroup', fn (Builder $query) => $query->where('homeroom_teacher_id', $user->id));
             }
 
-            $evidence = $get($evidenceField);
+            $student = $studentQuery->first();
+            if (! $student) {
+                Notification::make()
+                    ->title('Data peserta didik tidak ditemukan.')
+                    ->body('Pilih murid dari daftar yang tersedia untuk lembaga dan kelas Anda.')
+                    ->warning()
+                    ->send();
+                return;
+            }
 
-            if (empty($achieved) && empty($developing) && empty($evidence)) {
-                Notification::make()->title('Pilih status SM / BM minimal pada 1 indikator atau isi bukti kegiatan terlebih dahulu.')->warning()->send();
+            $nickname = filled($student->nickname) ? trim($student->nickname) : trim($student->full_name);
+            $checklist = (array) $get("atp_checklist.{$aspectKey}");
+            $learningGoals = app(PaudLearningGoalSummaryBuilder::class)->summarize($objectives, $checklist);
+            $evidence = trim((string) $get($evidenceField));
+
+            if (empty($learningGoals) && $evidence === '') {
+                Notification::make()
+                    ->title('Belum ada bahan untuk menyusun narasi.')
+                    ->body($showAtpChecklist
+                        ? 'Pilih BM/SM pada minimal satu indikator ATP atau isi bukti kegiatan nyata anak.'
+                        : 'Isi bukti kegiatan nyata anak terlebih dahulu agar narasi dapat disusun.')
+                    ->warning()
+                    ->send();
                 return;
             }
 
             $result = app(PaudNarrativeGeneratorService::class)->generate(
                 studentNickname: $nickname,
                 aspectLabel: $aspectLabel,
-                achievedPhrases: $achieved,
-                developingPhrases: $developing,
-                evidence: $evidence,
-                useAi: $useAi
+                learningGoals: $learningGoals,
+                evidence: $evidence !== '' ? $evidence : null,
+                useAi: $useAi,
             );
 
             $set($narrativeField, $result['text']);
 
+            $goalCount = count($learningGoals);
+            $basisText = $goalCount > 0
+                ? "Diringkas dari {$goalCount} Tujuan Pembelajaran yang memiliki ceklis."
+                : 'Disusun dari bukti kegiatan yang diisi.';
+
             Notification::make()
-                ->title('Narasi berhasil disusun!')
-                ->body('Sumber penyusun: ' . $result['source'])
+                ->title('Draf narasi berhasil disusun.')
+                ->body($basisText . ' Silakan baca dan sunting sebelum rapor difinalkan.')
                 ->success()
                 ->send();
         };
 
-        return Tab::make($tabTitle)
+        $components = [];
+
+        if ($showAtpChecklist && ! empty($goalSections)) {
+            $components[] = Section::make('1. Ceklis ATP — BM / SM')
+                ->description('Ketuk judul Tujuan Pembelajaran untuk membuka ceklis. Pilih satu status untuk setiap indikator. Ceklis mengisi tabel ATP pada PDF; narasi di bawah diringkas per TP, bukan menyalin seluruh indikator ATP.')
+                ->schema($goalSections)
+                ->columns(1)
+                ->collapsible();
+        }
+
+        $narrativeHelp = $showAtpChecklist
+            ? 'Narasi diringkas dari Tujuan Pembelajaran yang memiliki ceklis BM/SM. Bukti kegiatan nyata membantu membuat deskripsi lebih personal. Periksa dan sunting hasil sebelum difinalkan.'
+            : 'Untuk bagian ini, tulis bukti kegiatan nyata sebagai bahan narasi. Periksa dan sunting hasil sebelum difinalkan.';
+
+        $components[] = Section::make('2. Susun narasi rapor')
+            ->description($narrativeHelp)
             ->schema([
-                Section::make($showAtpChecklist ? 'Ceklis Alur Tujuan Pembelajaran (SM / BM) & Asisten Narasi' : 'Indikator Capaian & Asisten Narasi')
-                    ->description('Tandai SM (Sudah Muncul) atau BM (Belum Muncul) pada tiap indikator. Pilihan ini otomatis tercetak di tabel ceklis rapor sekaligus menjadi bahan penyusun narasi.')
-                    ->collapsible()
-                    ->schema([
-                        ...$checklistInputs,
-                        TextInput::make($evidenceField)
-                            ->label('Bukti Perilaku / Kegiatan Nyata Anak (Opsional)')
-->placeholder('Contoh: memimpin doa sebelum makan dengan lancar di depan teman-temannya')
-->columnSpanFull(),
-]),
-Textarea::make($narrativeField)
-->label("Deskripsi Narasi {$aspectLabel}")
-->rows(6)
-->required()
-->hintActions([
-Action::make("generate_ai_{$aspectKey}")
-->label('Susun Narasi (AI + Cadangan)')
-->color('success')
-->action(fn (Get $get, Set $set) => $runGenerator($get, $set, true)),
-Action::make("generate_tpl_{$aspectKey}")
-->label('Susun Cepat (Templat)')
-->color('gray')
-->action(fn (Get $get, Set $set) => $runGenerator($get, $set, false)),
-])
-->columnSpanFull(),
-FileUpload::make($photoField)
-->label('Foto Dokumentasi Kegiatan (Maks. 3 Foto)')
-->image()
-->multiple()
-->maxFiles(3)
-->disk('public')
-->directory(fn () => 'tenants/' . Filament::getTenant()->id . '/rapor')
-->imageResizeMode('contain')
-->imageResizeTargetWidth('700')
-->columnSpanFull(),
-]);
-}
+                Textarea::make($evidenceField)
+                    ->label('Bukti perilaku atau kegiatan nyata (opsional)')
+                    ->placeholder('Contoh: memimpin doa sebelum makan dan mengajak teman merapikan alat bermain.')
+                    ->helperText('Tulis kejadian yang benar-benar diamati dalam kalimat singkat (maksimal 24 kata). Tidak perlu mengulang daftar indikator ATP.')
+                    ->rows(3)
+                    ->columnSpanFull(),
+                Textarea::make($narrativeField)
+                    ->label("Narasi {$aspectLabel}")
+                    ->helperText('Draf narasi maksimal sekitar 110 kata. Guru tetap dapat mengubahnya sebelum rapor dicetak.')
+                    ->rows(6)
+                    ->required()
+                    ->hintActions([
+                        Action::make("generate_ai_{$aspectKey}")
+                            ->label('Buat narasi dengan AI')
+                            ->color('success')
+                            ->action(fn (Get $get, Set $set) => $runGenerator($get, $set, true)),
+                        Action::make("generate_tpl_{$aspectKey}")
+                            ->label('Buat narasi cepat')
+                            ->color('gray')
+                            ->action(fn (Get $get, Set $set) => $runGenerator($get, $set, false)),
+                    ])
+                    ->columnSpanFull(),
+                FileUpload::make($photoField)
+                    ->label('Foto dokumentasi kegiatan (maksimal 3 foto)')
+                    ->image()
+                    ->multiple()
+                    ->maxFiles(3)
+                    ->disk('local')
+                    ->directory(fn () => 'tenants/' . Filament::getTenant()->id . '/rapor')
+                    ->imageResizeMode('contain')
+                    ->imageResizeTargetWidth('700')
+                    ->columnSpanFull(),
+            ])
+            ->columns(1);
+
+        return Tab::make($tabTitle)
+            ->schema($components)
+            ->columns(1);
+    }
 }

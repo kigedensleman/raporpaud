@@ -4,6 +4,7 @@ namespace App\Filament\App\Resources\Paud\PaudLearningObjectives\Schemas;
 
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Schema;
 
@@ -30,10 +31,18 @@ class PaudLearningObjectiveForm
                         'TK-B' => 'TK B (5-6 Tahun)',
                     ])
                     ->placeholder('Berlaku untuk Semua Kelompok'),
+                TextInput::make('sub_element')
+                    ->label('Subelemen')
+                    ->helperText('Kelompok capaian yang menaungi Tujuan Pembelajaran ini.')
+                    ->required(),
+                TextInput::make('learning_goal')
+                    ->label('Tujuan Pembelajaran')
+                    ->helperText('Tujuan yang menjadi dasar ringkasan narasi. Rincian indikator ATP diisi pada kolom berikut.')
+                    ->required(),
                 Textarea::make('phrase')
-                    ->label('Frasa Indikator Khusus Sekolah')
+                    ->label('Indikator ATP (Alur Tujuan Pembelajaran)')
                     ->placeholder('Contoh: menghafal doa-doa harian dan surat pendek pilihan')
-                    ->helperText('Tulis dalam huruf kecil di awal kalimat agar menyatu alami saat disusun menjadi narasi rapor.')
+                    ->helperText('Tulis satu indikator ATP yang dapat dinilai dengan ceklis BM/SM. Narasi rapor diringkas berdasarkan Tujuan Pembelajaran.')
                     ->rows(3)
                     ->required()
                     ->columnSpanFull(),

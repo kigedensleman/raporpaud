@@ -21,7 +21,7 @@ class ClassGroupsTable
             ])
             ->recordActions([
                 EditAction::make(),
-                DeleteAction::make(),
+                DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
             ]);
     }
 }

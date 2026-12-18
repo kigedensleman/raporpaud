@@ -286,6 +286,28 @@
         .mut-date-c { text-align: center; margin-top: 34pt; font-size: 11pt; line-height: 1.4; }
         .mut-kepala-c { text-align: center; margin-top: 12pt; font-size: 11pt; line-height: 1.4; }
         .mut-line-c { text-align: center; margin-top: 64pt; font-size: 11pt; }
+
+        /* Cap status internal (bukan TTE); Dompdf mengulang elemen fixed di tiap halaman. */
+        .review-status-header {
+            position: fixed;
+            top: 6pt;
+            right: 0;
+            width: 285pt;
+            text-align: right;
+            font-size: 7pt;
+            font-weight: bold;
+            color: #333333;
+        }
+        .review-watermark {
+            position: fixed;
+            top: 390pt;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: 30pt;
+            font-weight: bold;
+            color: #d0d0d0;
+        }
     </style>
 </head>
 <body>
@@ -340,6 +362,24 @@
     $homeroomTeacherName = $student->classGroup?->homeroomTeacher?->name ?? null;
     $classGroupName = $student->classGroup?->name ?? '-';
     $headmasterName = $tenant->headmaster_name ?? null;
+
+    $reviewStatusLabels = [
+        'draft' => 'DRAF — BELUM DITINJAU',
+        'submitted' => 'MENUNGGU TINJAUAN — BELUM FINAL',
+        'changes_requested' => 'PERLU REVISI — BUKAN RAPOR FINAL',
+        'published' => 'FINAL — DISETUJUI',
+    ];
+    $reviewStatusText = $reviewStatusLabels[$report->status] ?? 'STATUS BELUM DIKENALI — JANGAN DIBAGIKAN';
+    $reviewApprovalText = null;
+    if ($report->status === 'published') {
+        if ($report->reviewedBy && $report->reviewed_at) {
+            $reviewApprovalText = 'Persetujuan internal: ' . $report->reviewedBy->name
+                . ' · ' . $report->reviewed_at->locale('id')->translatedFormat('d F Y H:i');
+        } else {
+            $reviewStatusText = 'FINAL — PERSETUJUAN INTERNAL TIDAK TERCATAT';
+            $reviewApprovalText = 'Data rapor ini tidak menyimpan nama/waktu persetujuan';
+        }
+    }
 
     $genderLabel = match ($student->gender ?? null) {
         'L' => 'Laki-laki',
@@ -501,6 +541,11 @@
             . '</table>';
     };
 @endphp
+
+<div class="review-status-header">{{ $reviewStatusText }}@if($reviewApprovalText) · {{ $reviewApprovalText }}@endif</div>
+@if($report->status !== 'published')
+    <div class="review-watermark">{{ $reviewStatusText }}</div>
+@endif
 
 {{-- ==================== 1. HALAMAN SAMPUL ==================== --}}
 @if($hasCover)
