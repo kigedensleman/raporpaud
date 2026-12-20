@@ -91,7 +91,7 @@
             font-weight: bold;
             font-size: 17pt;
             line-height: 1.4;
-            margin-top: 89pt;
+            margin-top: 15pt;
         }
 
         /* ======================= 2. PETUNJUK & BIODATA ======================= */
@@ -110,14 +110,14 @@
             width: 100%;
             border-collapse: collapse;
             font-size: 11pt;
-            margin-top: 25pt;
+            margin-top: 14pt;
         }
-        .bio-table td { padding: 4.7pt 0; vertical-align: top; line-height: 1.25; }
+        .bio-table td { padding: 2pt 0; vertical-align: top; line-height: 1.15; }
         .bio-table td.c-num   { width: 32.6pt; text-align: right; padding-right: 0; }
-        .bio-table td.c-label { width: 207.5pt; font-size: 13pt; padding-left: 8.2pt; }
+        .bio-table td.c-label { width: 207.5pt; font-size: 11pt; padding-left: 8.2pt; }
         .bio-table td.c-colon { width: 19.3pt; }
 
-        .bio-sign { width: 100%; border-collapse: collapse; margin-top: 27pt; }
+        .bio-sign { width: 100%; border-collapse: collapse; margin-top: 12pt; }
         .bio-sign td { vertical-align: top; }
         .bio-sign td.c-photo { width: 252pt; }
         .photo-box {
@@ -138,7 +138,7 @@
         .photo-box img { max-width: 71pt; max-height: 99pt; }
         .sig-date3 { font-size: 11pt; line-height: 1.4; }
         .sig-kepala3 { font-size: 11pt; line-height: 1.4; margin-top: 10pt; }
-        .sig-line3 { margin-top: 64pt; font-size: 11pt; }
+        .sig-line3 { margin-top: 44pt; font-size: 11pt; }
 
         /* ==================== 3. CAPAIAN PEMBELAJARAN (ATP) ==================== */
         .elem-title { font-size: 11pt; font-weight: bold; line-height: 1.3; margin-top: 38pt; }
@@ -158,8 +158,8 @@
             font-size: 11pt;
             margin-top: 5pt;
         }
-        /* Panduan TIDAK mengulang baris judul (thead) di setiap halaman lanjutan */
-        .atp thead { display: table-row-group; }
+        /* Ulangi judul kolom di setiap halaman agar tabel tetap terbaca saat berlanjut. */
+        .atp thead { display: table-header-group; }
         .atp th, .atp td {
             border-left: 0.5pt solid #000000;
             border-right: 0.5pt solid #000000;
@@ -287,17 +287,6 @@
         .mut-kepala-c { text-align: center; margin-top: 12pt; font-size: 11pt; line-height: 1.4; }
         .mut-line-c { text-align: center; margin-top: 64pt; font-size: 11pt; }
 
-        /* Cap status internal (bukan TTE); Dompdf mengulang elemen fixed di tiap halaman. */
-        .review-status-header {
-            position: fixed;
-            top: 6pt;
-            right: 0;
-            width: 285pt;
-            text-align: right;
-            font-size: 7pt;
-            font-weight: bold;
-            color: #333333;
-        }
         .review-watermark {
             position: fixed;
             top: 390pt;
@@ -370,16 +359,6 @@
         'published' => 'FINAL — DISETUJUI',
     ];
     $reviewStatusText = $reviewStatusLabels[$report->status] ?? 'STATUS BELUM DIKENALI — JANGAN DIBAGIKAN';
-    $reviewApprovalText = null;
-    if ($report->status === 'published') {
-        if ($report->reviewedBy && $report->reviewed_at) {
-            $reviewApprovalText = 'Persetujuan internal: ' . $report->reviewedBy->name
-                . ' · ' . $report->reviewed_at->locale('id')->translatedFormat('d F Y H:i');
-        } else {
-            $reviewStatusText = 'FINAL — PERSETUJUAN INTERNAL TIDAK TERCATAT';
-            $reviewApprovalText = 'Data rapor ini tidak menyimpan nama/waktu persetujuan';
-        }
-    }
 
     $genderLabel = match ($student->gender ?? null) {
         'L' => 'Laki-laki',
@@ -512,6 +491,8 @@
         $txt = trim((string) ($sec['text'] ?? ''));
         $photos = array_filter($sec['photos'] ?? []);
         [$rc, $rp, $rf] = $sec['rules'] ?? [11, 22, 12]; // jumlah baris, jarak (pt), ukuran titik (pt)
+        // Narrative yang sudah terisi tidak perlu mempertahankan ruang kosong untuk tulisan tangan.
+        $minHeight = $txt !== '' ? min((float) $sec['minH'], 120.0) : (float) $sec['minH'];
 
         $inner = '';
         if ($txt !== '') {
@@ -537,12 +518,11 @@
 
         return '<table class="narr no-break">'
             . '<tr><td class="narr-head" style="background-color:' . $sec['color'] . '">' . e($sec['title']) . '</td></tr>'
-            . '<tr><td class="narr-body"><div class="narr-inner" style="min-height:' . (float) $sec['minH'] . 'pt">' . $inner . '</div></td></tr>'
+            . '<tr><td class="narr-body"><div class="narr-inner" style="min-height:' . $minHeight . 'pt">' . $inner . '</div></td></tr>'
             . '</table>';
     };
 @endphp
 
-<div class="review-status-header">{{ $reviewStatusText }}@if($reviewApprovalText) · {{ $reviewApprovalText }}@endif</div>
 @if($report->status !== 'published')
     <div class="review-watermark">{{ $reviewStatusText }}</div>
 @endif
