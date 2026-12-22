@@ -13,6 +13,7 @@ use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
+use Filament\Navigation\NavigationItem;
 use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
@@ -52,6 +53,17 @@ class AppPanelProvider extends PanelProvider
             ->font('Plus Jakarta Sans')
             ->discoverResources(in: app_path('Filament/App/Resources'), for: 'App\\Filament\\App\\Resources')
             ->discoverPages(in: app_path('Filament/App/Pages'), for: 'App\\Filament\\App\\Pages')
+            ->navigationItems([
+                NavigationItem::make('Impor Dapodik')
+                    ->icon('heroicon-o-arrow-up-tray')
+                    ->group('Pengelolaan Data')
+                    ->sort(1)
+                    ->url(fn (): string => Filament::getTenant()
+                        ? route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])
+                        : '#')
+                    ->isActiveWhen(fn (): bool => request()->routeIs('app.dapodik-import'))
+                    ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin' && Filament::getTenant() !== null),
+            ])
             ->pages([
                 Dashboard::class,
             ])

@@ -1,0 +1,42 @@
+diff --git a/app/Http/Controllers/Academic/DapodikCsvImportController.php b/app/Http/Controllers/Academic/DapodikCsvImportController.php
+--- a/app/Http/Controllers/Academic/DapodikCsvImportController.php
++++ b/app/Http/Controllers/Academic/DapodikCsvImportController.php
+@@ -393,6 +393,13 @@
+         }
+ 
+         try {
++            // PowerShell Export-Csv writes a UTF-8 BOM before the opening quote of
++            // the first header. Skip it before fgetcsv so the first quoted field is parsed correctly.
++            $prefix = fread($stream, 3);
++            if ($prefix !== "\xEF\xBB\xBF") {
++                rewind($stream);
++            }
++
+             $headers = fgetcsv($stream, 0, ',', '"', '\\');
+             if (! is_array($headers)) {
+                 throw new RuntimeException('CSV kosong atau tidak dapat dibaca.');
+diff --git a/tests/Feature/DapodikCsvImportTest.php b/tests/Feature/DapodikCsvImportTest.php
+--- a/tests/Feature/DapodikCsvImportTest.php
++++ b/tests/Feature/DapodikCsvImportTest.php
+@@ -159,14 +159,17 @@
+ 
+     private function uploadPayload(string $npsn = '12345678', string $nisn = '0012345678'): array
+     {
++        // Match Windows PowerShell Export-Csv: UTF-8 BOM followed by quoted headers.
++        $bom = "\xEF\xBB\xBF";
++
+         return [
+             'action' => 'preview',
+-            'class_csv' => UploadedFile::fake()->createWithContent('class-groups.csv', implode("\n", [
+-                'NPSN Dapodik,ID Rombel Dapodik,Nama Kelompok Kelas,Tingkat,Semester ID',
++            'class_csv' => UploadedFile::fake()->createWithContent('class-groups.csv', $bom . implode("\n", [
++                '"NPSN Dapodik","ID Rombel Dapodik","Nama Kelompok Kelas","Tingkat","Semester ID"',
+                 "{$npsn},R-DAP-01,Kelompok A,TK-A,SEM-01",
+             ])),
+-            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', implode("\n", [
+-                'NPSN Dapodik,ID Dapodik,ID Rombel Dapodik,Nama Lengkap,Jenis Kelamin (L/P),NIS,NISN,Tempat Lahir,Tanggal Lahir,Kelompok Kelas',
++            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', $bom . implode("\n", [
++                '"NPSN Dapodik","ID Dapodik","ID Rombel Dapodik","Nama Lengkap","Jenis Kelamin (L/P)","NIS","NISN","Tempat Lahir","Tanggal Lahir","Kelompok Kelas"',
+                 "{$npsn},PD-DAP-01,R-DAP-01,Murid Uji,L,1001,{$nisn},Jakarta,2021-05-12,Kelompok A",
+             ])),
+         ];

@@ -2,6 +2,9 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Paud\PrintPaudReportController;
+use App\Http\Controllers\Academic\DapodikCsvImportController;
+use App\Http\Controllers\Academic\DapodikHelperDownloadController;
+use App\Http\Controllers\Academic\DapodikHelperUploadController;
 use App\Http\Controllers\Paud\ServePaudReportPhotoController;
 use App\Http\Controllers\Parent\ParentAccessController;
 use App\Models\User;
@@ -10,6 +13,7 @@ use App\Models\Core\Tenant;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use App\Http\Controllers\Academic\DapodikHelperInstallerDownloadController;
 
 
 Route::get('/', function () {
@@ -51,13 +55,32 @@ Route::prefix('orang-tua/{tenant:slug}')->name('parent.')->group(function (): vo
     Route::post('/keluar', [ParentAccessController::class, 'logout'])->name('logout');
 });
 
+Route::post('/dapodik-helper/import-sessions/{sessionId}/upload', DapodikHelperUploadController::class)
+    ->whereUuid('sessionId')
+    ->middleware('throttle:5,1')
+    ->withoutMiddleware([
+        \Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class,
+        \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
+    ])
+    ->name('dapodik-helper.upload');
+
 Route::middleware(['auth'])->group(function () {
+    Route::get('/app/{tenant:slug}/dapodik-helper/download', DapodikHelperDownloadController::class)
+        ->name('app.dapodik-helper.download');
+
+    Route::match(['get', 'post'], '/app/{tenant:slug}/dapodik-import', DapodikCsvImportController::class)
+        ->middleware('throttle:20,1')
+        ->name('app.dapodik-import');
+
     Route::get('/paud/report/{report}/print', PrintPaudReportController::class)
         ->name('paud.report.print');
     Route::get('/paud/report/{report}/photo/{aspect}/{index}', [ServePaudReportPhotoController::class, 'staff'])
         ->whereNumber('report')
         ->whereNumber('index')
         ->name('paud.report.photo');
+
+        Route::get('/app/{tenant:slug}/dapodik-helper/installer', DapodikHelperInstallerDownloadController::class)
+    ->name('app.dapodik-helper.installer-download');
 });
 
 // Rute Demo 1-Klik (Kepala PAUD & Guru)

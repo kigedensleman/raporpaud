@@ -1,0 +1,12 @@
+diff --git a/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1 b/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
+--- a/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
++++ b/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
+@@ -6,7 +6,7 @@
+ 
+ $ErrorActionPreference = 'Stop'
+ $trustedAppOriginB64 = '__RAPORPAUD_TRUSTED_APP_ORIGIN_B64__'
+-$trustedAppOrigin = if ($trustedAppOriginB64 -ceq '__RAPORPAUD_TRUSTED_APP_ORIGIN_B64__') {
++$trustedAppOrigin = if ($trustedAppOriginB64.StartsWith('__RAPORPAUD_TRUSTED_')) {
+     ''
+ } else {
+     [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($trustedAppOriginB64))

@@ -1,0 +1,1230 @@
+diff --git a/app/Http/Controllers/Academic/DapodikCsvImportController.php b/app/Http/Controllers/Academic/DapodikCsvImportController.php
+--- a/app/Http/Controllers/Academic/DapodikCsvImportController.php
++++ b/app/Http/Controllers/Academic/DapodikCsvImportController.php
+@@ -5,6 +5,7 @@
+ use App\Http\Controllers\Controller;
+ use App\Models\Academic\AcademicPeriod;
+ use App\Models\Academic\ClassGroup;
++use App\Models\Academic\DapodikImportSession;
+ use App\Models\Academic\Student;
+ use App\Models\Core\Tenant;
+ use Carbon\CarbonImmutable;
+@@ -25,6 +26,12 @@
+         $this->authorizeTenant($request, $tenant);
+ 
+         if ($request->isMethod('get')) {
++            if ($request->filled('helper_session')) {
++                $this->attachHelperSession($request, $tenant, (string) $request->query('helper_session'));
++
++                return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug]);
++            }
++
+             $pending = $this->pendingImport($request, $tenant);
+             $preview = null;
+ 
+@@ -33,8 +40,8 @@
+                     $this->assertPendingFiles($pending, $tenant);
+                     $preview = $this->analyze($pending, $tenant);
+                 } catch (Throwable) {
+-                    $this->forgetPending($request, $tenant, $pending);
+-                    $request->session()->flash('error', 'Pratinjau kedaluwarsa atau file sementara tidak valid. Unggah kembali kedua CSV.');
++                    $this->forgetPending($request, $tenant, $pending, 'rejected');
++                    $request->session()->flash('error', 'Pratinjau kedaluwarsa atau file sementara tidak valid. Mulai impor kembali.');
+                 }
+             }
+ 
+@@ -42,6 +49,7 @@
+                 ->view('filament.app.pages.dapodik-csv-import', [
+                     'tenant' => $tenant,
+                     'preview' => $preview,
++                    'helperLaunchUrl' => $request->session()->get('dapodik_helper_launch_url'),
+                 ])
+                 ->header('Cache-Control', 'no-store, private');
+         }
+@@ -53,6 +61,10 @@
+ 
+             return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
+                 ->with('status', 'Pratinjau dibatalkan; tidak ada data Dapodik yang diterapkan.');
++        }
++
++        if ($action === 'start_helper') {
++            return $this->startHelperSession($request, $tenant);
+         }
+ 
+         if ($action === 'preview') {
+@@ -74,6 +86,92 @@
+         abort_unless($user->role === 'tenant_admin', 403);
+         abort_unless($tenant->hasActiveSubscription(), 403);
+         abort_unless(filled($tenant->npsn), 403, 'Isi NPSN lembaga terlebih dahulu.');
++    }
++
++    private function startHelperSession(Request $request, Tenant $tenant)
++    {
++        $validated = $request->validate([
++            'datasets' => ['required', 'array', 'min:1'],
++            'datasets.*' => ['required', 'string', 'in:classes,students'],
++        ]);
++        $datasets = array_values(array_unique($validated['datasets']));
++        if (in_array('students', $datasets, true) && ! in_array('classes', $datasets, true)) {
++            return back()->withErrors(['datasets' => 'Impor murid memerlukan data rombel untuk pemetaan.'])->withInput();
++        }
++
++        abort_unless(preg_match('/^\\d{8}$/', (string) $tenant->npsn), 403, 'NPSN lembaga harus terdiri dari 8 digit.');
++
++        $this->forgetPending($request, $tenant, $this->pendingImport($request, $tenant));
++        $oldSessions = DapodikImportSession::query()
++            ->where('tenant_id', $tenant->id)
++            ->where('user_id', $request->user()->id)
++            ->whereIn('status', ['awaiting_helper', 'uploaded'])
++            ->get();
++        foreach ($oldSessions as $oldSession) {
++            Storage::disk('local')->deleteDirectory('dapodik-imports/' . $tenant->id . '/' . $oldSession->id);
++            $oldSession->update(['status' => 'cancelled']);
++        }
++
++        $secret = bin2hex(random_bytes(32));
++        $session = DapodikImportSession::create([
++            'id' => (string) Str::uuid(),
++            'tenant_id' => $tenant->id,
++            'user_id' => $request->user()->id,
++            'npsn' => (string) $tenant->npsn,
++            'datasets' => $datasets,
++            'secret_hash' => hash('sha256', $secret),
++            'status' => 'awaiting_helper',
++            'expires_at' => now()->addMinutes(5),
++        ]);
++
++        $returnUrl = route('app.dapodik-import', [
++            'tenant' => $tenant->slug,
++            'helper_session' => $session->id,
++        ]);
++        $helperUrl = 'raporpaud-dapodik://import?' . http_build_query([
++            'app_url' => rtrim((string) config('app.url'), '/'),
++            'session_id' => $session->id,
++            'secret' => $secret,
++            'npsn' => $session->npsn,
++            'datasets' => implode(',', $datasets),
++            'return_url' => $returnUrl,
++        ]);
++
++        return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++            ->with('dapodik_helper_launch_url', $helperUrl)
++            ->with('status', 'Sesi helper dibuat dan berlaku 5 menit. Buka helper lokal untuk mengambil data; key tetap di PC operator.');
++    }
++
++    private function attachHelperSession(Request $request, Tenant $tenant, string $sessionId): void
++    {
++        abort_unless(Str::isUuid($sessionId), 404);
++        $helperSession = DapodikImportSession::query()
++            ->whereKey($sessionId)
++            ->where('tenant_id', $tenant->id)
++            ->where('user_id', $request->user()->id)
++            ->firstOrFail();
++
++        if ($helperSession->expires_at->isPast() || $helperSession->status !== 'uploaded') {
++            abort(410, 'Sesi helper tidak tersedia atau sudah kedaluwarsa. Mulai impor baru.');
++        }
++
++        $pending = [
++            'directory' => 'dapodik-imports/' . $tenant->id . '/' . $helperSession->id,
++            'class_path' => $helperSession->class_csv_path,
++            'student_path' => $helperSession->student_csv_path,
++            'class_hash' => $helperSession->class_sha256,
++            'student_hash' => $helperSession->student_sha256,
++            'tenant_id' => $tenant->id,
++            'created_at' => $helperSession->created_at->timestamp,
++            'helper_session_id' => $helperSession->id,
++        ];
++
++        $this->assertPendingFiles($pending, $tenant);
++        $currentPending = $this->pendingImport($request, $tenant);
++        if (($currentPending['helper_session_id'] ?? null) !== $helperSession->id) {
++            $this->forgetPending($request, $tenant, $currentPending);
++        }
++        $request->session()->put($this->sessionKey($tenant), $pending);
+     }
+ 
+     private function previewUpload(Request $request, Tenant $tenant)
+@@ -222,7 +320,7 @@
+                 ->with('error', 'Impor dibatalkan. Tidak ada perubahan yang tersimpan. Periksa data kelas aktif dan konflik NIS/NISN.');
+         }
+ 
+-        $this->forgetPending($request, $tenant, $pending);
++        $this->forgetPending($request, $tenant, $pending, 'applied');
+ 
+         return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
+             ->with('status', "Impor selesai: {$counts['classes']} rombel diperiksa; {$counts['created']} murid baru; {$counts['updated']} murid diperbarui. Data yang tidak ada di CSV tidak dihapus.");
+@@ -468,7 +566,7 @@
+             return null;
+         }
+         if ((int) ($pending['created_at'] ?? 0) < now()->subMinutes(30)->timestamp) {
+-            $this->forgetPending($request, $tenant, $pending);
++            $this->forgetPending($request, $tenant, $pending, 'expired');
+             return null;
+         }
+ 
+@@ -490,11 +588,19 @@
+         }
+     }
+ 
+-    private function forgetPending(Request $request, Tenant $tenant, ?array $pending): void
++    private function forgetPending(Request $request, Tenant $tenant, ?array $pending, string $helperStatus = 'cancelled'): void
+     {
+         if ($pending && isset($pending['directory'])) {
+             Storage::disk('local')->deleteDirectory((string) $pending['directory']);
+         }
++        if ($pending && isset($pending['helper_session_id'])) {
++            DapodikImportSession::query()
++                ->whereKey($pending['helper_session_id'])
++                ->where('tenant_id', $tenant->id)
++                ->where('user_id', $request->user()?->id)
++                ->whereIn('status', ['uploaded', 'awaiting_helper'])
++                ->update(['status' => $helperStatus]);
++        }
+         $request->session()->forget($this->sessionKey($tenant));
+     }
+ 
+diff --git a/routes/web.php b/routes/web.php
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -3,6 +3,8 @@
+ use Illuminate\Support\Facades\Route;
+ use App\Http\Controllers\Paud\PrintPaudReportController;
+ use App\Http\Controllers\Academic\DapodikCsvImportController;
++use App\Http\Controllers\Academic\DapodikHelperDownloadController;
++use App\Http\Controllers\Academic\DapodikHelperUploadController;
+ use App\Http\Controllers\Paud\ServePaudReportPhotoController;
+ use App\Http\Controllers\Parent\ParentAccessController;
+ use App\Models\User;
+@@ -52,7 +54,19 @@
+     Route::post('/keluar', [ParentAccessController::class, 'logout'])->name('logout');
+ });
+ 
++Route::post('/dapodik-helper/import-sessions/{sessionId}/upload', DapodikHelperUploadController::class)
++    ->whereUuid('sessionId')
++    ->middleware('throttle:5,1')
++    ->withoutMiddleware([
++        \Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class,
++        \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
++    ])
++    ->name('dapodik-helper.upload');
++
+ Route::middleware(['auth'])->group(function () {
++    Route::get('/app/{tenant:slug}/dapodik-helper/download', DapodikHelperDownloadController::class)
++        ->name('app.dapodik-helper.download');
++
+     Route::match(['get', 'post'], '/app/{tenant:slug}/dapodik-import', DapodikCsvImportController::class)
+         ->middleware('throttle:20,1')
+         ->name('app.dapodik-import');
+diff --git a/resources/views/filament/app/pages/dapodik-csv-import.blade.php b/resources/views/filament/app/pages/dapodik-csv-import.blade.php
+--- a/resources/views/filament/app/pages/dapodik-csv-import.blade.php
++++ b/resources/views/filament/app/pages/dapodik-csv-import.blade.php
+@@ -38,19 +38,53 @@
+     <section class="card">
+         <h1>Impor Dapodik</h1>
+         <div class="muted">{{ $tenant->name }} · NPSN {{ $tenant->npsn }}</div>
+-        <p>Unggah dua CSV dari konektor lokal. Sistem mencocokkan murid memakai ID Dapodik, menautkan rombel memakai ID rombel, dan membatasi perubahan ke lembaga ini.</p>
++        <p>Ambil data Dapodik melalui helper lokal atau gunakan unggah CSV sebagai cadangan. Sistem mencocokkan murid memakai ID Dapodik, menautkan rombel memakai ID rombel, dan membatasi perubahan ke lembaga ini.</p>
+         <div class="warning"><strong>Perlindungan:</strong> pratinjau tidak mengubah data. Saat diterapkan, data yang tidak ada di CSV tidak dihapus; nomor WhatsApp orang tua, foto, status murid, dan rapor yang sudah ada tidak ditimpa.</div>
++
++        <div style="margin-top:14px;padding:14px;border:1px solid #dce8e2;border-radius:10px;background:#fbfdfc">
++            <strong>Pengaturan koneksi</strong>
++            <p style="margin:6px 0">NPSN sumber harus sama dengan NPSN lembaga di atas. Ubah NPSN melalui <em>Profil &amp; Pengaturan Rapor</em> bila perlu.</p>
++            <p style="margin:6px 0">Key Web Service Dapodik <strong>tidak disimpan atau dikirim ke RaporPAUD</strong>. Masukkan key hanya pada konektor lokal di PC operator. VPS tidak terhubung langsung ke Web Service Dapodik.</p>
++        </div>
+ 
+         @if (session('status')) <div class="success">{{ session('status') }}</div> @endif
+         @if (session('error')) <div class="error">{{ session('error') }}</div> @endif
+         @if ($errors->any())
+             <div class="error"><strong>Periksa berkas:</strong><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
+         @endif
++
++        @if ($helperLaunchUrl)
++            <div class="success" style="margin-top:14px">
++                <strong>Sesi helper siap (berlaku 5 menit).</strong>
++                <p>Pastikan helper Windows sudah terpasang. Key Web Service dimasukkan di helper, bukan di halaman ini.</p>
++                <a href="{{ $helperLaunchUrl }}" style="font-weight:700">Buka helper lokal RaporPAUD</a>
++            </div>
++        @endif
+     </section>
+ 
+     @if (! $preview)
+         <section class="card">
+-            <h2>1. Unggah untuk pratinjau</h2>
++            <h2>1. Impor langsung dari Dapodik</h2>
++            <p class="muted">Helper lokal berjalan di PC operator, memeriksa NPSN lalu mengirim hanya data yang dipilih ke pratinjau di aplikasi.</p>
++            <form method="post" action="{{ route('app.dapodik-import', ['tenant' => $tenant->slug]) }}">
++                @csrf
++                <input type="hidden" name="action" value="start_helper">
++                <label style="display:flex;align-items:center;gap:8px;font-weight:400">
++                    <input type="checkbox" name="datasets[]" value="classes" checked>
++                    Rombel / kelompok kelas
++                </label>
++                <label style="display:flex;align-items:center;gap:8px;font-weight:400">
++                    <input type="checkbox" name="datasets[]" value="students" checked>
++                    Murid (memerlukan rombel untuk pemetaan)
++                </label>
++                <button type="submit">Mulai impor dari Dapodik</button>
++            </form>
++            <p class="muted">Guru/PTK belum tersedia pada versi ini. Jika helper belum terpasang, <a href="{{ route('app.dapodik-helper.download', ['tenant' => $tenant->slug]) }}" style="font-weight:700">unduh paket helper Windows</a> lalu pasang manual.</p>
++            <p class="muted"><strong>Paket uji staging belum ditandatangani code-signing.</strong> Pasang hanya paket yang diunduh dari aplikasi resmi dan telah ditinjau.</p>
++        </section>
++
++        <details class="card">
++            <summary style="font-weight:700;cursor:pointer">Impor CSV lokal (cadangan selama helper diuji)</summary>
+             <p class="muted">Gunakan pasangan CSV yang baru diekspor oleh skrip konektor di folder lokal operator. Berkas harus memiliki kolom <code>NPSN Dapodik</code>, <code>ID Dapodik</code>, dan <code>ID Rombel Dapodik</code>; CSV lama tanpa kolom tersebut belum didukung.</p>
+             <form method="post" enctype="multipart/form-data" action="{{ route('app.dapodik-import', ['tenant' => $tenant->slug]) }}">
+                 @csrf
+@@ -61,7 +95,7 @@
+                 <input id="student_csv" type="file" name="student_csv" accept=".csv,text/csv" required>
+                 <button type="submit">Buat pratinjau (belum menerapkan perubahan)</button>
+             </form>
+-        </section>
++        </details>
+     @else
+         <section class="card">
+             <h2>2. Ringkasan pratinjau</h2>
+diff --git a/tests/Feature/DapodikCsvImportTest.php b/tests/Feature/DapodikCsvImportTest.php
+--- a/tests/Feature/DapodikCsvImportTest.php
++++ b/tests/Feature/DapodikCsvImportTest.php
+@@ -4,6 +4,7 @@
+ 
+ use App\Models\Academic\AcademicPeriod;
+ use App\Models\Academic\ClassGroup;
++use App\Models\Academic\DapodikImportSession;
+ use App\Models\Academic\Student;
+ use App\Models\Core\Tenant;
+ use App\Models\User;
+@@ -142,6 +143,92 @@
+ 
+         $this->assertDatabaseCount('class_groups', 0);
+         $this->assertDatabaseCount('students', 0);
++    }
++
++    public function test_helper_ticket_upload_is_single_use_and_returns_preview_to_same_tenant(): void
++    {
++        config(['app.url' => 'https://raporpaud.test']);
++
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), [
++            'action' => 'start_helper',
++            'datasets' => ['classes', 'students'],
++        ])->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $helperUrl = session('dapodik_helper_launch_url');
++        $this->assertIsString($helperUrl);
++        parse_str((string) parse_url($helperUrl, PHP_URL_QUERY), $query);
++        $session = DapodikImportSession::query()->firstOrFail();
++        $this->assertSame('awaiting_helper', $session->status);
++        $this->assertSame('12345678', $query['npsn']);
++        $this->assertSame(hash('sha256', $query['secret']), $session->secret_hash);
++
++        $response = $this->post(route('dapodik-helper.upload', ['sessionId' => $session->id]), [
++            'class_csv' => UploadedFile::fake()->createWithContent('classes.csv', "\xEF\xBB\xBF\"NPSN Dapodik\",\"ID Rombel Dapodik\",\"Nama Kelompok Kelas\",\"Tingkat\",\"Semester ID\"\n12345678,R-1,Kelompok A,TK-A,SEM-01"),
++            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', "\xEF\xBB\xBF\"NPSN Dapodik\",\"ID Dapodik\",\"ID Rombel Dapodik\",\"Nama Lengkap\",\"Jenis Kelamin (L/P)\",\"NIS\",\"NISN\",\"Tempat Lahir\",\"Tanggal Lahir\",\"Kelompok Kelas\"\n12345678,PD-1,R-1,Murid Uji,L,1001,0012345678,Jakarta,2021-05-12,Kelompok A"),
++        ], ['Authorization' => 'Bearer ' . $query['secret']]);
++
++        $response->assertAccepted()->assertJsonPath('status', 'uploaded');
++        $this->assertDatabaseHas('dapodik_import_sessions', [
++            'id' => $session->id,
++            'status' => 'uploaded',
++        ]);
++
++        $previewUrl = $response->json('preview_url');
++        $this->get($previewUrl)->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++        $this->get(route('app.dapodik-import', ['tenant' => $this->tenant->slug]))
++            ->assertOk()
++            ->assertSee('Ringkasan pratinjau')
++            ->assertSee('Belum ada perubahan', false);
++        $this->assertDatabaseCount('students', 0);
++
++        $this->post(route('dapodik-helper.upload', ['sessionId' => $session->id]), [
++            'class_csv' => UploadedFile::fake()->createWithContent('classes.csv', 'duplicate'),
++            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', 'duplicate'),
++        ], ['Authorization' => 'Bearer ' . $query['secret']])->assertStatus(409);
++    }
++
++    public function test_helper_ticket_expires_and_cannot_upload(): void
++    {
++        $secret = str_repeat('b', 64);
++        $session = DapodikImportSession::create([
++            'id' => (string) \Illuminate\Support\Str::uuid(),
++            'tenant_id' => $this->tenant->id,
++            'user_id' => $this->operator->id,
++            'npsn' => $this->tenant->npsn,
++            'datasets' => ['classes', 'students'],
++            'secret_hash' => hash('sha256', $secret),
++            'status' => 'awaiting_helper',
++            'expires_at' => now()->subSecond(),
++        ]);
++
++        $this->post(route('dapodik-helper.upload', ['sessionId' => $session->id]), [
++            'class_csv' => UploadedFile::fake()->createWithContent('classes.csv', 'expired'),
++            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', 'expired'),
++        ], ['Authorization' => 'Bearer ' . $secret])->assertStatus(410);
++
++        $this->assertSame([], Storage::disk('local')->allFiles('dapodik-imports/' . $this->tenant->id));
++    }
++
++    public function test_helper_ticket_rejects_wrong_secret_without_storing_files(): void
++    {
++        $session = DapodikImportSession::create([
++            'id' => (string) \Illuminate\Support\Str::uuid(),
++            'tenant_id' => $this->tenant->id,
++            'user_id' => $this->operator->id,
++            'npsn' => $this->tenant->npsn,
++            'datasets' => ['classes', 'students'],
++            'secret_hash' => hash('sha256', 'a-valid-secret-that-is-not-used'),
++            'status' => 'awaiting_helper',
++            'expires_at' => now()->addMinutes(5),
++        ]);
++
++        $this->post(route('dapodik-helper.upload', ['sessionId' => $session->id]), [
++            'class_csv' => UploadedFile::fake()->createWithContent('classes.csv', 'not stored'),
++            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', 'not stored'),
++        ], ['Authorization' => 'Bearer ' . str_repeat('a', 64)])->assertForbidden();
++
++        $this->assertDatabaseHas('dapodik_import_sessions', ['id' => $session->id, 'status' => 'awaiting_helper']);
++        $this->assertSame([], Storage::disk('local')->allFiles('dapodik-imports/' . $this->tenant->id));
+     }
+ 
+     public function test_operator_cannot_import_into_another_tenant(): void
+diff --git a/tools/dapodik/README.md b/tools/dapodik/README.md
+--- a/tools/dapodik/README.md
++++ b/tools/dapodik/README.md
+@@ -1,51 +1,35 @@
+-# Konektor lokal Dapodik → RaporPAUD (pengembangan 1.3)
++# Konektor lokal Dapodik → RaporPAUD (prototipe helper Windows)
+ 
+-Konektor PowerShell berjalan di PC Windows yang mengakses Web Service Dapodik lokal. Ia tidak membuka PostgreSQL Dapodik dan tidak mengirim data otomatis ke VPS. Versi ini mengekspor pasangan CSV lokal yang dapat diperiksa lalu diunggah secara manual melalui `/app`.
++## Rancangan keamanan
+ 
+-> **Status:** pembaruan header NPSN dan aturan ID stabil untuk impor sedang disiapkan. Skrip belum diuji ulang di Windows bersama Web Service Dapodik. Jangan gunakan CSV lama dan jangan anggap ZIP v1.2 sebagai paket yang cocok dengan alur impor terbaru.
++- Web Service Dapodik diakses oleh helper PowerShell pada PC operator. Server RaporPAUD/VPS tidak membuat koneksi masuk ke PC operator dan tidak membaca PostgreSQL Dapodik.
++- Key Web Service dimasukkan secara tersembunyi di PC operator setiap sesi. Key tidak dikirim, disimpan, atau dicatat di log RaporPAUD.
++- NPSN berasal dari tenant `/app`. Helper memanggil `getSekolah` terlebih dahulu dan berhenti bila NPSN respons tidak sama.
++- Hanya field allowlist minimal murid dan rombel yang dikirim, melalui HTTPS, ke sesi sekali pakai berumur 5 menit. Data masuk ke pratinjau; tidak langsung diterapkan.
++- Operator harus memberi persetujuan lokal sebelum helper mengambil dan mengirim data. Tidak ada port Dapodik/PostgreSQL yang dibuka ke internet.
++- Impor guru/PTK belum tersedia. Aplikasi hanya menautkan murid berdasarkan ID Dapodik dan rombel berdasarkan ID rombel.
+ 
+-## Cakupan dan pengamanan
++## Status
+ 
+-- Mode default hanya mengetes `getSekolah`; tidak mengambil data murid, tidak menulis file, dan tidak mengirim data ke internet.
+-- Mode `-Export` meminta persetujuan eksplisit, lalu mengambil `getPesertaDidik` dan `getRombonganBelajar` dan menulis CSV di `%LOCALAPPDATA%\RaporPAUD\DapodikExport`.
+-- CSV murid memuat NPSN sumber, ID Dapodik peserta didik, ID rombel, nama, NIS/NISN, jenis kelamin, tempat/tanggal lahir, dan nama rombel bila tersedia. Baris tanpa nama atau ID Dapodik tidak diekspor; sistem impor tidak menggunakan nama/NIS/NISN untuk menggabungkan murid secara otomatis.
+-- CSV rombel memuat NPSN sumber, ID rombel Dapodik, nama, tingkat, dan semester ID. Rombel tanpa nama atau ID Dapodik tidak diekspor. Skrip tidak menghapus duplikat berdasarkan nama, karena nama sama belum tentu rombel yang sama.
+-- NIK, alamat, nomor telepon, data orang tua, foto, dan token tidak diekspor.
+-- **Tidak ada push/sinkronisasi otomatis ke VPS.** Operator memindahkan dua CSV secara manual ke `/app`. Tidak ada receiver publik untuk Dapodik.
+-- Importer `/app` memvalidasi NPSN tenant, mewajibkan periode aktif tunggal, menampilkan pratinjau sebelum penerapan, memakai ID Dapodik untuk pencocokan, dan menerapkan perubahan dalam transaksi. Konflik NIS/NISN menghentikan impor alih-alih menggabungkan murid. Data yang tidak ada di CSV tidak dihapus.
+-- Berkas unggahan sementara disimpan privat untuk kebutuhan pratinjau dan dibersihkan setelah penerapan, pembatalan, penggantian unggahan, atau saat pratinjau kedaluwarsa terdeteksi. Pratinjau berlaku 30 menit.
++Paket helper di `helper/raporpaud-dapodik-helper.zip` adalah prototipe untuk staging dan **belum diuji pada Windows**. Paket belum ditandatangani code-signing; jangan distribusikan secara luas atau pasang dari sumber yang tidak diverifikasi. Alur unggah CSV manual masih tersedia sebagai fallback.
+ 
+-## Cara menjalankan di PC operator
++## Alur operator yang direncanakan
+ 
+-1. Salin `raporpaud-dapodik-bridge.ps1` ke folder kerja lokal yang aman.
+-2. Buka PowerShell di folder itu dan jalankan mode uji:
++1. Admin sekolah masuk ke `/app` dan membuka menu **Impor Dapodik**.
++2. NPSN ditampilkan dari profil tenant. Operator memilih Rombel dan/atau Murid; impor Murid mensyaratkan Rombel atau pemetaan yang sudah ada.
++3. Aplikasi membuat tiket impor sementara lalu membuka handler lokal `raporpaud-dapodik://` yang terdaftar saat pemasangan helper.
++4. Helper meminta alamat Web Service yang dapat dijangkau PC operator dan key tersembunyi. Pastikan alamat hanya lokal/LAN/Tailscale yang diizinkan.
++5. Helper memverifikasi NPSN melalui `getSekolah`, meminta persetujuan `EXPORT`, mengambil data yang dipilih, mengirim allowlist melalui HTTPS, lalu membuka halaman pratinjau.
++6. Operator meninjau NPSN, ringkasan, konflik dan pemetaan sebelum mengonfirmasi penerapan. Penerapan dilakukan secara transaksional.
+ 
+-   ```powershell
+-   .\raporpaud-dapodik-bridge.ps1
+-   ```
++## Pemasangan helper pada Windows
+ 
+-3. Masukkan NPSN dan token Web Service saat diminta. Input token disembunyikan dan tidak disimpan ke file. Jangan menempelkan token/key ke chat.
+-4. Jika tes `getSekolah` berhasil dan operator mengizinkan ekspor, jalankan:
++Unduh paket ZIP melalui halaman impor di `/app`, ekstrak lokal, baca `README-INSTALL.md`, lalu jalankan `Install-Helper.ps1` dari PowerShell. Pemasangan memakai `HKEY_CURRENT_USER` dan tidak memerlukan hak administrator. Untuk mencopot, jalankan `Uninstall-Helper.ps1` dari paket.
+ 
+-   ```powershell
+-   .\raporpaud-dapodik-bridge.ps1 -Export
+-   ```
++## Data yang diekspor
+ 
+-5. Periksa jumlah baris dan nama field yang tercetak. Tinjau CSV **secara lokal** sebelum mengunggah; jangan mengirimkannya ke chat. Pastikan kedua CSV berasal dari ekspor yang sama.
+-6. Masuk sebagai admin sekolah ke `/app` → **Peserta Didik** → **Impor Dapodik (aman)**. Unggah CSV rombel dan murid, tinjau ringkasan serta konflik, lalu hanya terapkan bila NPSN dan pemetaan kelas benar. Pengguna staf sekolah tidak perlu membuka `/admin`.
+-7. Hapus salinan CSV lokal setelah kebutuhan selesai sesuai kebijakan sekolah dan persetujuan operator.
++- Murid: NPSN, ID Dapodik, ID rombel, nama, NIS/NISN, jenis kelamin, tempat/tanggal lahir, dan nama rombel bila tersedia.
++- Rombel: NPSN, ID rombel, nama, tingkat, dan semester ID.
++- NIK, alamat, nomor telepon, data orang tua, foto, dan token tidak dimasukkan ke payload.
+ 
+-Jika PowerShell menampilkan prompt `>>`, tekan `Ctrl+C` untuk membatalkan input yang belum selesai lalu jalankan perintah satu baris.
+-
+-## Keamanan jaringan dan token
+-
+-- Token Web Service adalah rahasia; simpan hanya di PC operator. Jangan mengirim key ke VPS, GitHub, atau chat.
+-- Jangan membuka port Dapodik/PostgreSQL ke internet, membuat port-forwarding, mengubah firewall, atau mengedit database/config Dapodik.
+-- Gunakan satu entri Web Service khusus untuk integrasi ini; jangan gunakan key milik aplikasi lain.
+-- Data Dapodik tetap di lingkungan operator sampai CSV diunggah manual, dan hanya boleh diproses dengan persetujuan operator/sekolah.
+-
+-## Uji yang masih wajib sebelum rilis ZIP
+-
+-- Uji skrip di Windows terhadap Web Service yang digunakan operator: tes `getSekolah`, jumlah peserta/rombel, dan kecocokan header serta NPSN di kedua CSV.
+-- Uji fixture tanpa data pribadi dan seluruh tes Laravel impor: tenant/NPSN, ID Dapodik, konflik NIS/NISN, pemetaan rombel, serta rollback transaksi.
+-- Setelah semua uji lulus, baru kemas ulang skrip dan panduan menjadi ZIP konektor versi 1.3. ZIP v1/v1.1/v1.2 bukan paket yang dipastikan sesuai dengan header terbaru.
++Jangan unggah CSV, key, atau data anak ke chat. Uji helper hanya pada tenant staging dengan NPSN yang cocok dan persetujuan operator/sekolah.
+diff --git a/app/Http/Controllers/Academic/DapodikHelperUploadController.php b/app/Http/Controllers/Academic/DapodikHelperUploadController.php
+new file mode 100644
+--- /dev/null
++++ b/app/Http/Controllers/Academic/DapodikHelperUploadController.php
+@@ -0,0 +1,103 @@
++<?php
++
++namespace App\Http\Controllers\Academic;
++
++use App\Http\Controllers\Controller;
++use App\Models\Academic\DapodikImportSession;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Validation\ValidationException;
++use Symfony\Component\HttpKernel\Exception\HttpException;
++use Throwable;
++
++class DapodikHelperUploadController extends Controller
++{
++    private const MAX_FILE_KB = 10240;
++
++    public function __invoke(Request $request, string $sessionId): JsonResponse
++    {
++        $secret = $request->bearerToken();
++        abort_unless(is_string($secret) && preg_match('/^[a-f0-9]{64}$/i', $secret), 401, 'Tiket helper tidak valid.');
++
++        $validated = $request->validate([
++            'class_csv' => ['required', 'file', 'max:' . self::MAX_FILE_KB],
++            'student_csv' => ['nullable', 'file', 'max:' . self::MAX_FILE_KB],
++        ]);
++
++        $disk = Storage::disk('local');
++        $directory = null;
++        try {
++            $session = DB::transaction(function () use ($request, $sessionId, $secret, $validated, $disk, &$directory): DapodikImportSession {
++                $session = DapodikImportSession::query()->whereKey($sessionId)->lockForUpdate()->first();
++                abort_unless($session, 404, 'Sesi impor tidak ditemukan.');
++
++                if ($session->expires_at->isPast()) {
++                    abort(410, 'Tiket impor telah kedaluwarsa. Mulai sesi baru dari /app.');
++                }
++
++                abort_unless($session->status === 'awaiting_helper', 409, 'Tiket impor sudah pernah digunakan atau tidak aktif.');
++                abort_unless(hash_equals($session->secret_hash, hash('sha256', $secret)), 403, 'Tiket helper tidak cocok.');
++
++                $datasets = $session->datasets ?? [];
++                if (in_array('students', $datasets, true) && ! isset($validated['student_csv'])) {
++                    throw ValidationException::withMessages([
++                        'student_csv' => 'CSV murid wajib untuk jenis impor yang dipilih.',
++                    ]);
++                }
++
++                $tenant = $session->tenant;
++                abort_unless($tenant && hash_equals((string) $tenant->npsn, (string) $session->npsn), 409, 'NPSN sesi tidak lagi cocok dengan tenant.');
++
++                $directory = 'dapodik-imports/' . $session->tenant_id . '/' . $session->id;
++                $classPath = $validated['class_csv']->storeAs($directory, 'class-groups.csv', 'local');
++                if (! $classPath) {
++                    throw new HttpException(500, 'CSV rombel gagal disimpan privat.');
++                }
++
++                if (isset($validated['student_csv'])) {
++                    $studentPath = $validated['student_csv']->storeAs($directory, 'students.csv', 'local');
++                    if (! $studentPath) {
++                        throw new HttpException(500, 'CSV murid gagal disimpan privat.');
++                    }
++                } else {
++                    $studentPath = $directory . '/students.csv';
++                    $emptyStudentCsv = "\xEF\xBB\xBF\"NPSN Dapodik\",\"ID Dapodik\",\"ID Rombel Dapodik\",\"Nama Lengkap\",\"Jenis Kelamin (L/P)\",\"NIS\",\"NISN\",\"Tempat Lahir\",\"Tanggal Lahir\",\"Kelompok Kelas\"\n";
++                    if (! $disk->put($studentPath, $emptyStudentCsv)) {
++                        throw new HttpException(500, 'CSV murid kosong gagal disimpan privat.');
++                    }
++                }
++
++                $classContents = $disk->get($classPath);
++                $studentContents = $disk->get($studentPath);
++
++                $session->update([
++                    'class_csv_path' => $classPath,
++                    'student_csv_path' => $studentPath,
++                    'class_sha256' => hash('sha256', $classContents),
++                    'student_sha256' => hash('sha256', $studentContents),
++                    'status' => 'uploaded',
++                    'uploaded_at' => now(),
++                ]);
++
++                return $session->fresh(['tenant']);
++            });
++        } catch (Throwable $exception) {
++            if ($directory) {
++                $disk->deleteDirectory($directory);
++            }
++            throw $exception;
++        }
++
++        $tenant = $session->tenant;
++
++        return response()->json([
++            'status' => 'uploaded',
++            'preview_url' => route('app.dapodik-import', [
++                'tenant' => $tenant->slug,
++                'helper_session' => $session->id,
++            ]),
++        ], 202)->header('Cache-Control', 'no-store, private');
++    }
++}
+diff --git a/app/Http/Controllers/Academic/DapodikHelperDownloadController.php b/app/Http/Controllers/Academic/DapodikHelperDownloadController.php
+new file mode 100644
+--- /dev/null
++++ b/app/Http/Controllers/Academic/DapodikHelperDownloadController.php
+@@ -0,0 +1,28 @@
++<?php
++
++namespace App\Http\Controllers\Academic;
++
++use App\Http\Controllers\Controller;
++use App\Models\Core\Tenant;
++use Illuminate\Http\Request;
++use Symfony\Component\HttpFoundation\BinaryFileResponse;
++
++class DapodikHelperDownloadController extends Controller
++{
++    public function __invoke(Request $request, Tenant $tenant): BinaryFileResponse
++    {
++        $user = $request->user();
++        abort_unless($user && (int) $user->tenant_id === (int) $tenant->id, 404);
++        abort_unless($user->role === 'tenant_admin', 403);
++        abort_unless($tenant->hasActiveSubscription(), 403);
++
++        $path = base_path('tools/dapodik/helper/raporpaud-dapodik-helper.zip');
++        abort_unless(is_file($path), 404, 'Paket helper Windows belum tersedia.');
++
++        return response()->download($path, 'raporpaud-dapodik-helper.zip', [
++            'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
++            'Pragma' => 'no-cache',
++            'X-Content-Type-Options' => 'nosniff',
++        ]);
++    }
++}
+diff --git a/app/Models/Academic/DapodikImportSession.php b/app/Models/Academic/DapodikImportSession.php
+new file mode 100644
+--- /dev/null
++++ b/app/Models/Academic/DapodikImportSession.php
+@@ -0,0 +1,37 @@
++<?php
++
++namespace App\Models\Academic;
++
++use App\Models\Core\Tenant;
++use App\Models\User;
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++class DapodikImportSession extends Model
++{
++    public $incrementing = false;
++
++    protected $keyType = 'string';
++
++    protected $guarded = [];
++
++    protected function casts(): array
++    {
++        return [
++            'datasets' => 'array',
++            'expires_at' => 'datetime',
++            'uploaded_at' => 'datetime',
++            'applied_at' => 'datetime',
++        ];
++    }
++
++    public function tenant(): BelongsTo
++    {
++        return $this->belongsTo(Tenant::class);
++    }
++
++    public function user(): BelongsTo
++    {
++        return $this->belongsTo(User::class);
++    }
++}
+diff --git a/database/migrations/2026_12_17_234000_create_dapodik_import_sessions_table.php b/database/migrations/2026_12_17_234000_create_dapodik_import_sessions_table.php
+new file mode 100644
+--- /dev/null
++++ b/database/migrations/2026_12_17_234000_create_dapodik_import_sessions_table.php
+@@ -0,0 +1,37 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::create('dapodik_import_sessions', function (Blueprint $table): void {
++            $table->uuid('id')->primary();
++            $table->foreignId('tenant_id')->constrained('tenants')->cascadeOnDelete();
++            $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
++            $table->string('npsn', 8);
++            $table->json('datasets');
++            $table->char('secret_hash', 64)->unique();
++            $table->string('status', 24)->default('awaiting_helper');
++            $table->string('class_csv_path')->nullable();
++            $table->string('student_csv_path')->nullable();
++            $table->char('class_sha256', 64)->nullable();
++            $table->char('student_sha256', 64)->nullable();
++            $table->timestamp('expires_at');
++            $table->timestamp('uploaded_at')->nullable();
++            $table->timestamp('applied_at')->nullable();
++            $table->timestamps();
++
++            $table->index(['tenant_id', 'user_id', 'status'], 'dapodik_sessions_tenant_user_status_index');
++            $table->index('expires_at', 'dapodik_sessions_expires_index');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('dapodik_import_sessions');
++    }
++};
+diff --git a/tools/dapodik/LOCAL-HELPER-PLAN.md b/tools/dapodik/LOCAL-HELPER-PLAN.md
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/LOCAL-HELPER-PLAN.md
+@@ -0,0 +1,37 @@
++# Rencana helper lokal Dapodik → RaporPAUD
++
++## Keputusan lingkup versi awal
++
++- Data: **Rombel dan Murid** saja. PTK/guru dan jenis data lain belum diaktifkan.
++- Akses aplikasi melalui `/app` untuk `tenant_admin` saja.
++- NPSN sumber diambil dari NPSN tenant di profil lembaga; helper membandingkannya dengan hasil `getSekolah` sebelum meminta data murid/rombel.
++- Web Service key tidak pernah dimasukkan ke halaman web, dikirim ke VPS, ditulis ke log, atau disimpan oleh helper. Operator memasukkannya secara lokal setiap sesi.
++- Helper berjalan di Windows tempat Dapodik dapat dijangkau. Tidak membuka port Dapodik/PostgreSQL ke internet.
++- Transfer data yang dipilih operator ke RaporPAUD berlangsung hanya setelah permintaan eksplisit, melalui HTTPS, memakai tiket sekali pakai yang terikat ke tenant/pengguna dan cepat kedaluwarsa.
++- Impor lama berbasis CSV dipertahankan sebagai fallback sampai helper lulus seluruh uji.
++
++## Alur yang dituju
++
++1. Operator masuk ke `/app` tenant yang benar dan membuka menu **Impor Dapodik**.
++2. Halaman menampilkan NPSN tenant, pilihan Rombel/Murid (murid mensyaratkan rombel baru atau pemetaan yang sudah ada), dan tombol **Mulai impor**.
++3. Aplikasi membuat tiket sementara sekali pakai lalu memanggil handler lokal `raporpaud-dapodik://`. Windows meminta izin membuka helper.
++4. Helper meminta key secara tersembunyi, melakukan `getSekolah`, memverifikasi NPSN, lalu meminta hanya endpoint dan field allowlist untuk dataset yang dipilih.
++5. Helper mengirim hasil ke receiver HTTPS RaporPAUD dengan tiket sekali pakai. Token Web Service Dapodik tetap lokal. Tidak ada port masuk ke PC operator.
++6. Aplikasi memvalidasi tenant/NPSN/identitas/rombel, menampilkan pratinjau dan konflik tanpa menulis data akademik.
++7. Operator meninjau dan mengonfirmasi NPSN. Aplikasi menerapkan seluruh perubahan yang lolos dalam satu transaksi; baris yang tidak ada di sumber tidak dihapus.
++
++## Pekerjaan implementasi bertahap
++
++1. Receiver dan sesi impor: tiket berumur pendek, tenant/user binding, pembatasan ukuran/jenis data, anti-replay, penyimpanan sementara privat, dan tes otorisasi/expired/replay.
++2. Helper PowerShell untuk Windows: registrasi protokol per-user, prompt key tersembunyi, verifikasi NPSN, allowlist data, HTTPS dengan verifikasi sertifikat, tanpa log nilai rahasia.
++3. UI wizard di `/app`: menu admin, pemilihan dataset, tombol peluncur, status, pratinjau, pembatalan, dan penerapan.
++4. Uji staging dengan tenant yang NPSN-nya cocok, termasuk NPSN salah, token salah, koneksi putus, data konflik, tiket dipakai ulang, dan rollback.
++5. Siapkan paket unduhan helper untuk instalasi manual. Paket uji awal berupa ZIP dengan installer PowerShell per-user; penandatanganan code-signing menjadi syarat sebelum distribusi luas/produksi.
++
++## Batasan keamanan
++
++- Helper tidak mengakses database Dapodik secara langsung; hanya Web Service resmi.
++- Server RaporPAUD tidak membuat koneksi masuk ke jaringan operator.
++- Tiket receiver tidak dapat dipakai untuk membaca data atau mengubah data tenant lain dan hanya berlaku untuk satu impor.
++- Data murid tetap merupakan data pribadi. Operator harus memberi persetujuan sebelum mengirimnya ke lingkungan staging/produksi.
++- Tenant DEMO NPSN `20269999` tidak boleh menerima ekspor dari sumber NPSN lain; untuk uji demo gunakan data sintetis yang sesuai NPSN demo.
+diff --git a/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1 b/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
+@@ -0,0 +1,273 @@
++[CmdletBinding()]
++param(
++    [Parameter(Mandatory = $true, Position = 0)]
++    [string] $LaunchUri
++)
++
++$ErrorActionPreference = 'Stop'
++$secureToken = $null
++$dapodikToken = $null
++$httpClient = $null
++$form = $null
++
++function Get-LaunchParameters {
++    param([Parameter(Mandatory = $true)][string] $Value)
++
++    $uri = $null
++    if (-not [Uri]::TryCreate($Value, [UriKind]::Absolute, [ref] $uri) -or $uri.Scheme -cne 'raporpaud-dapodik') {
++        throw 'Tautan helper tidak valid. Mulai ulang dari menu Impor Dapodik di aplikasi.'
++    }
++
++    $values = @{}
++    foreach ($part in $uri.Query.TrimStart('?').Split('&')) {
++        if (-not $part) { continue }
++        $pair = $part.Split('=', 2)
++        $key = [Uri]::UnescapeDataString(($pair[0] -replace '\+', ' '))
++        $valuePart = if ($pair.Count -gt 1) { $pair[1] } else { '' }
++        $values[$key] = [Uri]::UnescapeDataString(($valuePart -replace '\+', ' '))
++    }
++
++    foreach ($required in @('app_url', 'session_id', 'secret', 'npsn', 'datasets', 'return_url')) {
++        if ([string]::IsNullOrWhiteSpace([string] $values[$required])) {
++            throw "Parameter sesi helper tidak lengkap: $required. Mulai ulang dari aplikasi."
++        }
++    }
++
++    if ($values.session_id -notmatch '^[0-9a-fA-F-]{36}$' -or $values.secret -notmatch '^[0-9a-fA-F]{64}$' -or $values.npsn -notmatch '^\d{8}$') {
++        throw 'Format sesi helper tidak valid.'
++    }
++
++    $appUri = $null
++    $returnUri = $null
++    if (-not [Uri]::TryCreate($values.app_url, [UriKind]::Absolute, [ref] $appUri) -or
++        -not [Uri]::TryCreate($values.return_url, [UriKind]::Absolute, [ref] $returnUri)) {
++        throw 'Alamat aplikasi pada sesi helper tidak valid.'
++    }
++    if ($appUri.Scheme -cne 'https' -and $appUri.Host -notin @('localhost', '127.0.0.1')) {
++        throw 'Helper hanya mengirim data ke aplikasi melalui HTTPS.'
++    }
++    if ($returnUri.Scheme -cne $appUri.Scheme -or $returnUri.Host -cne $appUri.Host -or $returnUri.Port -ne $appUri.Port) {
++        throw 'Alamat pratinjau tidak cocok dengan alamat aplikasi.'
++    }
++
++    $datasets = @($values.datasets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
++    if ($datasets.Count -lt 1 -or ($datasets | Where-Object { $_ -notin @('classes', 'students') }).Count -gt 0) {
++        throw 'Jenis data dalam sesi helper tidak dikenal.'
++    }
++    if ('students' -in $datasets -and 'classes' -notin $datasets) {
++        throw 'Impor murid memerlukan data rombel untuk pemetaan.'
++    }
++
++    return [pscustomobject]@{
++        AppUrl = $appUri.AbsoluteUri.TrimEnd('/')
++        SessionId = $values.session_id
++        Secret = $values.secret
++        Npsn = $values.npsn
++        Datasets = $datasets
++        ReturnUrl = $returnUri.AbsoluteUri
++    }
++}
++
++function Get-DapodikRows {
++    param(
++        [Parameter(Mandatory = $true)] $Response,
++        [Parameter(Mandatory = $true)][string] $Endpoint
++    )
++
++    if ($null -eq $Response) { throw "Respons $Endpoint kosong." }
++    if ($Response -is [System.Array]) { return $Response }
++
++    $rowsProperty = $Response.PSObject.Properties['rows']
++    if ($null -ne $rowsProperty) { return @($rowsProperty.Value) }
++
++    $dataProperty = $Response.PSObject.Properties['data']
++    if ($null -ne $dataProperty) {
++        $nestedRows = $dataProperty.Value.PSObject.Properties['rows']
++        if ($null -ne $nestedRows) { return @($nestedRows.Value) }
++        if ($dataProperty.Value -is [System.Array]) { return $dataProperty.Value }
++    }
++
++    throw "Format respons $Endpoint tidak dikenali. Isi respons tidak ditampilkan."
++}
++
++function Get-FieldValue {
++    param($Row, [string[]] $Names)
++
++    foreach ($name in $Names) {
++        $property = $Row.PSObject.Properties[$name]
++        if ($null -ne $property -and $null -ne $property.Value) {
++            $value = [string] $property.Value
++            if (-not [string]::IsNullOrWhiteSpace($value)) { return $value.Trim() }
++        }
++    }
++    return ''
++}
++
++function Invoke-DapodikGet {
++    param(
++        [Parameter(Mandatory = $true)][string] $BaseUrl,
++        [Parameter(Mandatory = $true)][string] $Endpoint,
++        [Parameter(Mandatory = $true)][string] $Npsn,
++        [Parameter(Mandatory = $true)][hashtable] $Headers
++    )
++
++    $escapedNpsn = [Uri]::EscapeDataString($Npsn)
++    $uri = $BaseUrl.TrimEnd('/') + '/WebService/' + $Endpoint + '?npsn=' + $escapedNpsn
++    try {
++        return Invoke-RestMethod -Method Get -Uri $uri -Headers $Headers -TimeoutSec 30
++    }
++    catch {
++        throw "Gagal menghubungi Web Service Dapodik pada $Endpoint. Periksa Dapodik, alamat lokal, NPSN, token, dan izin IP. Rincian respons disembunyikan."
++    }
++}
++
++function Convert-Gender {
++    param([string] $Value)
++    $normalized = if ($null -eq $Value) { '' } else { $Value.Trim().ToLowerInvariant() }
++    switch -Regex ($normalized) {
++        '^(l|laki-laki|laki laki|male)$' { return 'L' }
++        '^(p|perempuan|female)$' { return 'P' }
++        default { return '' }
++    }
++}
++
++function Convert-DateForCsv {
++    param([string] $Value)
++    if ([string]::IsNullOrWhiteSpace($Value)) { return '' }
++    $parsed = [DateTime]::MinValue
++    if ([DateTime]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref] $parsed)) {
++        return $parsed.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
++    }
++    return ''
++}
++
++function Convert-RowsToUtf8Csv {
++    param([object[]] $Rows, [string[]] $Headers)
++
++    if ($Rows.Count -gt 0) {
++        $text = ($Rows | ConvertTo-Csv -NoTypeInformation) -join "`r`n"
++    }
++    else {
++        $quotedHeaders = $Headers | ForEach-Object { '"' + ($_ -replace '"', '""') + '"' }
++        $text = $quotedHeaders -join ','
++    }
++
++    return (New-Object System.Text.UTF8Encoding($true)).GetBytes($text + "`r`n")
++}
++
++try {
++    $launch = Get-LaunchParameters -Value $LaunchUri
++    Write-Host 'RaporPAUD - helper lokal Dapodik' -ForegroundColor Cyan
++    Write-Host "NPSN tenant: $($launch.Npsn)"
++    Write-Host "Data dipilih: $($launch.Datasets -join ', ')"
++    Write-Host 'Key Web Service hanya dipakai pada PC ini; helper tidak menyimpan atau mengirim key ke RaporPAUD.'
++
++    $defaultBaseUrl = 'http://localhost:5774'
++    $baseUrlInput = Read-Host "Alamat Web Service Dapodik [$defaultBaseUrl] (gunakan alamat lokal/Tailscale yang sudah diizinkan)"
++    $baseUrl = if ([string]::IsNullOrWhiteSpace($baseUrlInput)) { $defaultBaseUrl } else { $baseUrlInput.Trim().TrimEnd('/') }
++    $baseUri = $null
++    if (-not [Uri]::TryCreate($baseUrl, [UriKind]::Absolute, [ref] $baseUri) -or $baseUri.Scheme -notin @('http', 'https')) {
++        throw 'Alamat Web Service harus berupa URL http/https yang valid.'
++    }
++
++    $secureToken = Read-Host 'Token Web Service Dapodik (input tersembunyi)' -AsSecureString
++    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
++    try { $dapodikToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
++    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
++
++    $dapodikHeaders = @{ Authorization = 'Bearer ' + $dapodikToken; Accept = 'application/json' }
++    $schoolRows = @(Get-DapodikRows -Response (Invoke-DapodikGet -BaseUrl $baseUrl -Endpoint 'getSekolah' -Npsn $launch.Npsn -Headers $dapodikHeaders) -Endpoint 'getSekolah')
++    if ($schoolRows.Count -ne 1) { throw 'getSekolah harus mengembalikan tepat satu lembaga.' }
++    $actualNpsn = Get-FieldValue -Row $schoolRows[0] -Names @('npsn', 'NPSN')
++    if ([string]::IsNullOrWhiteSpace($actualNpsn) -or $actualNpsn -cne $launch.Npsn) {
++        throw 'NPSN hasil getSekolah tidak cocok dengan tenant aplikasi. Tidak ada data murid/rombel yang diambil.'
++    }
++
++    Write-Host 'NPSN sumber terverifikasi. Belum ada data murid atau rombel yang diambil.' -ForegroundColor Green
++    $consent = Read-Host 'Ketik EXPORT untuk mengambil data terpilih dan mengirimkannya ke pratinjau RaporPAUD'
++    if ($consent -cne 'EXPORT') { Write-Host 'Dibatalkan. Tidak ada data yang diambil.' -ForegroundColor Yellow; exit 0 }
++
++    $classRows = @(Get-DapodikRows -Response (Invoke-DapodikGet -BaseUrl $baseUrl -Endpoint 'getRombonganBelajar' -Npsn $launch.Npsn -Headers $dapodikHeaders) -Endpoint 'getRombonganBelajar')
++    $classesForCsv = @()
++    foreach ($row in $classRows) {
++        $name = Get-FieldValue -Row $row -Names @('nama', 'nama_rombel', 'namaRombel', 'nama_rombel_dapodik')
++        $classId = Get-FieldValue -Row $row -Names @('rombongan_belajar_id', 'rombonganBelajarId')
++        if (-not $name -or -not $classId) { continue }
++        $classesForCsv += [pscustomobject]@{
++            'NPSN Dapodik' = $launch.Npsn
++            'ID Rombel Dapodik' = $classId
++            'Nama Kelompok Kelas' = $name
++            'Tingkat' = Get-FieldValue -Row $row -Names @('tingkat_pendidikan_id_str', 'tingkat', 'level', 'tingkat_pendidikan_id')
++            'Semester ID' = Get-FieldValue -Row $row -Names @('semester_id', 'semesterId')
++        }
++    }
++
++    $studentsForCsv = @()
++    if ('students' -in $launch.Datasets) {
++        $studentRows = @(Get-DapodikRows -Response (Invoke-DapodikGet -BaseUrl $baseUrl -Endpoint 'getPesertaDidik' -Npsn $launch.Npsn -Headers $dapodikHeaders) -Endpoint 'getPesertaDidik')
++        foreach ($row in $studentRows) {
++            $fullName = Get-FieldValue -Row $row -Names @('nama', 'nama_pd', 'nama_peserta_didik', 'namaPesertaDidik')
++            $dapodikId = Get-FieldValue -Row $row -Names @('peserta_didik_id', 'pesertaDidikId')
++            if (-not $fullName -or -not $dapodikId) { continue }
++            $birthDate = Get-FieldValue -Row $row -Names @('tanggal_lahir', 'tgl_lahir', 'tanggalLahir')
++            $studentsForCsv += [pscustomobject]@{
++                'NPSN Dapodik' = $launch.Npsn
++                'ID Dapodik' = $dapodikId
++                'ID Rombel Dapodik' = Get-FieldValue -Row $row -Names @('rombongan_belajar_id', 'rombonganBelajarId')
++                'Nama Lengkap' = $fullName
++                'Nama Panggilan' = ''
++                'Jenis Kelamin (L/P)' = Convert-Gender -Value (Get-FieldValue -Row $row -Names @('jenis_kelamin', 'jk', 'gender'))
++                'NIS' = Get-FieldValue -Row $row -Names @('nis', 'nipd', 'nomor_induk', 'no_induk')
++                'NISN' = Get-FieldValue -Row $row -Names @('nisn', 'nomor_induk_siswa_nasional')
++                'Tempat Lahir' = Get-FieldValue -Row $row -Names @('tempat_lahir', 'tempatLahir')
++                'Tanggal Lahir' = Convert-DateForCsv -Value $birthDate
++                'Kelompok Kelas' = Get-FieldValue -Row $row -Names @('nama_rombel', 'namaRombel', 'rombongan_belajar', 'nama_kelas', 'kelas')
++            }
++        }
++    }
++
++    if ($classesForCsv.Count -gt 5000 -or $studentsForCsv.Count -gt 5000) { throw 'Batas helper adalah 5.000 baris per jenis data.' }
++    Write-Host "Rombel siap: $($classesForCsv.Count)"
++    Write-Host "Murid siap: $($studentsForCsv.Count)"
++    Write-Host 'Nilai pribadi murid tidak ditampilkan di konsol.'
++
++    $classHeaders = @('NPSN Dapodik', 'ID Rombel Dapodik', 'Nama Kelompok Kelas', 'Tingkat', 'Semester ID')
++    $studentHeaders = @('NPSN Dapodik', 'ID Dapodik', 'ID Rombel Dapodik', 'Nama Lengkap', 'Jenis Kelamin (L/P)', 'NIS', 'NISN', 'Tempat Lahir', 'Tanggal Lahir', 'Kelompok Kelas')
++    $classBytes = Convert-RowsToUtf8Csv -Rows $classesForCsv -Headers $classHeaders
++    $studentBytes = Convert-RowsToUtf8Csv -Rows $studentsForCsv -Headers $studentHeaders
++
++    Add-Type -AssemblyName System.Net.Http
++    $httpClient = New-Object System.Net.Http.HttpClient
++    $httpClient.Timeout = [TimeSpan]::FromSeconds(90)
++    $httpClient.DefaultRequestHeaders.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $launch.Secret)
++    $form = New-Object System.Net.Http.MultipartFormDataContent
++
++    $classContent = [System.Net.Http.ByteArrayContent]::new($classBytes)
++    $classContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse('text/csv; charset=utf-8')
++    $form.Add($classContent, 'class_csv', 'class-groups.csv')
++    $studentContent = [System.Net.Http.ByteArrayContent]::new($studentBytes)
++    $studentContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse('text/csv; charset=utf-8')
++    $form.Add($studentContent, 'student_csv', 'students.csv')
++
++    $uploadUrl = $launch.AppUrl + '/dapodik-helper/import-sessions/' + $launch.SessionId + '/upload'
++    $response = $httpClient.PostAsync($uploadUrl, $form).GetAwaiter().GetResult()
++    if (-not $response.IsSuccessStatusCode) {
++        throw "RaporPAUD menolak transfer helper (HTTP $([int] $response.StatusCode)). Mulai sesi impor baru dari aplikasi."
++    }
++    $responseJson = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
++    if ([string]::IsNullOrWhiteSpace($responseJson.preview_url)) { throw 'Server tidak mengembalikan tautan pratinjau.' }
++
++    Write-Host 'Data terpilih berhasil dikirim melalui HTTPS. Tiket helper hanya berlaku sekali.' -ForegroundColor Green
++    Start-Process -FilePath $responseJson.preview_url
++}
++catch {
++    Write-Error $_.Exception.Message
++    exit 1
++}
++finally {
++    if ($form) { $form.Dispose() }
++    if ($httpClient) { $httpClient.Dispose() }
++    $dapodikToken = $null
++    $secureToken = $null
++    [GC]::Collect()
++}
+diff --git a/tools/dapodik/helper/Install-Helper.ps1 b/tools/dapodik/helper/Install-Helper.ps1
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/helper/Install-Helper.ps1
+@@ -0,0 +1,26 @@
++$ErrorActionPreference = 'Stop'
++
++$sourceHelper = Join-Path $PSScriptRoot 'RaporPAUD-DapodikHelper.ps1'
++if (-not (Test-Path -LiteralPath $sourceHelper -PathType Leaf)) {
++    throw 'File helper tidak ditemukan di dalam paket.'
++}
++
++$installDirectory = Join-Path $env:LOCALAPPDATA 'Programs\RaporPAUD\DapodikHelper'
++New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
++$installedHelper = Join-Path $installDirectory 'RaporPAUD-DapodikHelper.ps1'
++Copy-Item -LiteralPath $sourceHelper -Destination $installedHelper -Force
++Unblock-File -LiteralPath $installedHelper -ErrorAction SilentlyContinue
++
++$schemeKey = 'HKCU:\Software\Classes\raporpaud-dapodik'
++$commandKey = Join-Path $schemeKey 'shell\open\command'
++New-Item -Path $commandKey -Force | Out-Null
++Set-Item -Path $schemeKey -Value 'URL:RaporPAUD Dapodik Helper'
++New-ItemProperty -Path $schemeKey -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
++$powerShellExe = (Get-Command powershell.exe -ErrorAction Stop).Source
++$command = '"' + $powerShellExe + '" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $installedHelper + '" "%1"'
++Set-Item -Path $commandKey -Value $command
++
++Write-Host 'Helper lokal RaporPAUD terpasang untuk akun Windows ini.' -ForegroundColor Green
++Write-Host 'Tidak ada key Dapodik yang disimpan. Key dimasukkan setiap sesi impor.'
++Write-Host 'Untuk menghapus helper, jalankan Uninstall-Helper.ps1 dari paket installer.'
++Write-Host 'Tutup dan buka kembali browser sebelum mencoba tombol Impor dari Dapodik.'
+diff --git a/tools/dapodik/helper/Uninstall-Helper.ps1 b/tools/dapodik/helper/Uninstall-Helper.ps1
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/helper/Uninstall-Helper.ps1
+@@ -0,0 +1,13 @@
++$ErrorActionPreference = 'Stop'
++
++$schemeKey = 'HKCU:\Software\Classes\raporpaud-dapodik'
++if (Test-Path -LiteralPath $schemeKey) {
++    Remove-Item -LiteralPath $schemeKey -Recurse -Force
++}
++
++$installDirectory = Join-Path $env:LOCALAPPDATA 'Programs\RaporPAUD\DapodikHelper'
++if (Test-Path -LiteralPath $installDirectory) {
++    Remove-Item -LiteralPath $installDirectory -Recurse -Force
++}
++
++Write-Host 'Helper RaporPAUD sudah dihapus untuk akun Windows ini.' -ForegroundColor Green
+diff --git a/tools/dapodik/helper/README-INSTALL.md b/tools/dapodik/helper/README-INSTALL.md
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/helper/README-INSTALL.md
+@@ -0,0 +1,30 @@
++# Helper lokal RaporPAUD Dapodik — paket uji Windows
++
++Paket ini untuk uji staging. Helper berjalan di Windows yang dapat menjangkau Web Service Dapodik. Ia meminta key di konsol secara tersembunyi dan tidak menyimpan atau mengirim key ke RaporPAUD.
++
++## Instalasi per-user
++
++1. Unduh ZIP helper dari halaman `/app` tenant yang benar dan ekstrak ke folder lokal.
++2. Baca skrip `Install-Helper.ps1` terlebih dahulu. Paket uji awal belum ditandatangani code-signing; Windows dapat menampilkan peringatan.
++3. Dari PowerShell di folder hasil ekstrak, jalankan:
++
++   ```powershell
++   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Helper.ps1
++   ```
++
++4. Instalasi hanya mengubah registrasi protokol pada `HKEY_CURRENT_USER`; tidak membutuhkan administrator dan tidak membuka port masuk.
++5. Tutup dan buka ulang browser. Di `/app`, pilih Rombel/Murid lalu klik **Mulai impor dari Dapodik** dan **Buka helper lokal RaporPAUD**.
++
++## Saat helper berjalan
++
++- Masukkan alamat Web Service yang dapat dijangkau PC ini (default `http://localhost:5774`; gunakan alamat Tailscale/LAN yang telah diizinkan jika Dapodik berada di PC lain).
++- Masukkan key hanya pada prompt tersembunyi di PowerShell.
++- Helper meminta `getSekolah` lebih dahulu dan membandingkan NPSN hasilnya dengan tenant aplikasi. Jika berbeda, ia berhenti sebelum meminta data murid/rombel.
++- Setujui transfer secara lokal dengan mengetik `EXPORT`. Data allowlist yang dipilih dikirim ke RaporPAUD lewat HTTPS untuk pratinjau. CSV tidak ditulis ke disk oleh helper.
++- Browser akan membuka pratinjau. Periksa tenant, NPSN, hitungan, pemetaan, dan konflik sebelum menerapkan.
++
++## Uninstall
++
++Ekstrak paket, lalu jalankan `Uninstall-Helper.ps1`. Ini menghapus handler protokol dan file helper untuk akun Windows saat ini.
++
++Jangan gunakan paket uji yang tidak ditinjau. Jangan mengirim key, CSV, atau data murid ke chat. Guru/PTK belum tersedia pada versi ini.
+diff --git a/tools/dapodik/helper/raporpaud-dapodik-helper.zip b/tools/dapodik/helper/raporpaud-dapodik-helper.zip
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ffd46d8dd734c02ac74007a373352caba52ff14
+GIT binary patch
+literal 6555
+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
+
+literal 0
+HcmV?d00001
+

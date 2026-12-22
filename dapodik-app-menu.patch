@@ -1,0 +1,45 @@
+diff --git a/app/Providers/Filament/AppPanelProvider.php b/app/Providers/Filament/AppPanelProvider.php
+--- a/app/Providers/Filament/AppPanelProvider.php
++++ b/app/Providers/Filament/AppPanelProvider.php
+@@ -13,6 +13,7 @@
+ use Filament\Http\Middleware\AuthenticateSession;
+ use Filament\Http\Middleware\DisableBladeIconComponents;
+ use Filament\Http\Middleware\DispatchServingFilamentEvent;
++use Filament\Navigation\NavigationItem;
+ use Filament\Pages\Dashboard;
+ use Filament\Panel;
+ use Filament\PanelProvider;
+@@ -52,6 +53,17 @@
+             ->font('Plus Jakarta Sans')
+             ->discoverResources(in: app_path('Filament/App/Resources'), for: 'App\\Filament\\App\\Resources')
+             ->discoverPages(in: app_path('Filament/App/Pages'), for: 'App\\Filament\\App\\Pages')
++            ->navigationItems([
++                NavigationItem::make('Impor Dapodik')
++                    ->icon('heroicon-o-arrow-up-tray')
++                    ->group('Pengelolaan Data')
++                    ->sort(1)
++                    ->url(fn (): string => Filament::getTenant()
++                        ? route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])
++                        : '#')
++                    ->isActiveWhen(fn (): bool => request()->routeIs('app.dapodik-import'))
++                    ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin' && Filament::getTenant() !== null),
++            ])
+             ->pages([
+                 Dashboard::class,
+             ])
+diff --git a/resources/views/filament/app/pages/dapodik-csv-import.blade.php b/resources/views/filament/app/pages/dapodik-csv-import.blade.php
+--- a/resources/views/filament/app/pages/dapodik-csv-import.blade.php
++++ b/resources/views/filament/app/pages/dapodik-csv-import.blade.php
+@@ -40,6 +40,12 @@
+         <div class="muted">{{ $tenant->name }} · NPSN {{ $tenant->npsn }}</div>
+         <p>Unggah dua CSV dari konektor lokal. Sistem mencocokkan murid memakai ID Dapodik, menautkan rombel memakai ID rombel, dan membatasi perubahan ke lembaga ini.</p>
+         <div class="warning"><strong>Perlindungan:</strong> pratinjau tidak mengubah data. Saat diterapkan, data yang tidak ada di CSV tidak dihapus; nomor WhatsApp orang tua, foto, status murid, dan rapor yang sudah ada tidak ditimpa.</div>
++
++        <div style="margin-top:14px;padding:14px;border:1px solid #dce8e2;border-radius:10px;background:#fbfdfc">
++            <strong>Pengaturan koneksi</strong>
++            <p style="margin:6px 0">NPSN sumber harus sama dengan NPSN lembaga di atas. Ubah NPSN melalui <em>Profil &amp; Pengaturan Rapor</em> bila perlu.</p>
++            <p style="margin:6px 0">Key Web Service Dapodik <strong>tidak disimpan atau dikirim ke RaporPAUD</strong>. Masukkan key hanya pada konektor lokal di PC operator. VPS tidak terhubung langsung ke Web Service Dapodik.</p>
++        </div>
+ 
+         @if (session('status')) <div class="success">{{ session('status') }}</div> @endif
+         @if (session('error')) <div class="error">{{ session('error') }}</div> @endif
