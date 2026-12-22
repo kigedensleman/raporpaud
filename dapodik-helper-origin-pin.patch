@@ -1,0 +1,389 @@
+diff --git a/app/Http/Controllers/Academic/DapodikHelperDownloadController.php b/app/Http/Controllers/Academic/DapodikHelperDownloadController.php
+--- a/app/Http/Controllers/Academic/DapodikHelperDownloadController.php
++++ b/app/Http/Controllers/Academic/DapodikHelperDownloadController.php
+@@ -5,24 +5,90 @@
+ use App\Http\Controllers\Controller;
+ use App\Models\Core\Tenant;
+ use Illuminate\Http\Request;
++use RuntimeException;
+ use Symfony\Component\HttpFoundation\BinaryFileResponse;
++use Throwable;
++use ZipArchive;
+ 
+ class DapodikHelperDownloadController extends Controller
+ {
++    private const TRUSTED_ORIGIN_PLACEHOLDER = '__RAPORPAUD_TRUSTED_APP_ORIGIN_B64__';
++
+     public function __invoke(Request $request, Tenant $tenant): BinaryFileResponse
+     {
+         $user = $request->user();
+         abort_unless($user && (int) $user->tenant_id === (int) $tenant->id, 404);
+         abort_unless($user->role === 'tenant_admin', 403);
+         abort_unless($tenant->hasActiveSubscription(), 403);
++        abort_unless(class_exists(ZipArchive::class), 503, 'Fitur unduh helper memerlukan PHP ZipArchive.');
+ 
+-        $path = base_path('tools/dapodik/helper/raporpaud-dapodik-helper.zip');
+-        abort_unless(is_file($path), 404, 'Paket helper Windows belum tersedia.');
++        $configuredUrl = (string) config('app.url');
++        $parts = parse_url($configuredUrl);
++        abort_unless(is_array($parts) && isset($parts['scheme'], $parts['host']), 503, 'APP_URL tidak valid untuk paket helper.');
+ 
+-        return response()->download($path, 'raporpaud-dapodik-helper.zip', [
++        $scheme = strtolower($parts['scheme']);
++        $host = strtolower($parts['host']);
++        $isLoopback = in_array(trim($host, '[]'), ['localhost', '127.0.0.1', '::1'], true);
++        abort_unless($scheme === 'https' || ($scheme === 'http' && $isLoopback), 503, 'Paket helper hanya dapat dibuat untuk HTTPS, kecuali localhost.');
++        abort_unless(! isset($parts['user']) && ! isset($parts['pass']), 503, 'APP_URL tidak boleh berisi kredensial.');
++
++        $trustedOrigin = $scheme . '://' . $host;
++        $port = $parts['port'] ?? null;
++        if ($port !== null && ! (($scheme === 'https' && (int) $port === 443) || ($scheme === 'http' && (int) $port === 80))) {
++            $trustedOrigin .= ':' . $port;
++        }
++
++        $sourceDirectory = base_path('tools/dapodik/helper');
++        $helperPath = $sourceDirectory . '/RaporPAUD-DapodikHelper.ps1';
++        $installPath = $sourceDirectory . '/Install-Helper.ps1';
++        $uninstallPath = $sourceDirectory . '/Uninstall-Helper.ps1';
++        $readmePath = $sourceDirectory . '/README-INSTALL.md';
++
++        foreach ([$helperPath, $installPath, $uninstallPath, $readmePath] as $sourcePath) {
++            abort_unless(is_file($sourcePath) && is_readable($sourcePath), 503, 'Sumber paket helper belum lengkap.');
++        }
++
++        $helper = file_get_contents($helperPath);
++        abort_unless(is_string($helper) && substr_count($helper, self::TRUSTED_ORIGIN_PLACEHOLDER) === 1, 503, 'Template helper tidak memiliki pin origin yang valid.');
++        $helper = str_replace(self::TRUSTED_ORIGIN_PLACEHOLDER, base64_encode($trustedOrigin), $helper);
++
++        $archivePath = tempnam(sys_get_temp_dir(), 'raporpaud-dapodik-helper-');
++        if ($archivePath === false) {
++            throw new RuntimeException('Paket helper sementara tidak dapat dibuat.');
++        }
++
++        $archive = new ZipArchive();
++        try {
++            if ($archive->open($archivePath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
++                throw new RuntimeException('Arsip ZIP helper tidak dapat dibuat.');
++            }
++
++            $entries = [
++                'RaporPAUD-DapodikHelper.ps1' => $helper,
++                'Install-Helper.ps1' => file_get_contents($installPath),
++                'Uninstall-Helper.ps1' => file_get_contents($uninstallPath),
++                'README-INSTALL.md' => file_get_contents($readmePath),
++            ];
++
++            foreach ($entries as $name => $contents) {
++                if (! is_string($contents) || ! $archive->addFromString($name, $contents)) {
++                    throw new RuntimeException('Salah satu berkas paket helper gagal dimasukkan ke ZIP.');
++                }
++            }
++
++            if (! $archive->close()) {
++                throw new RuntimeException('Arsip ZIP helper gagal diselesaikan.');
++            }
++        } catch (Throwable $exception) {
++            $archive->close();
++            @unlink($archivePath);
++            throw $exception;
++        }
++
++        return response()->download($archivePath, 'raporpaud-dapodik-helper.zip', [
+             'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+             'Pragma' => 'no-cache',
+             'X-Content-Type-Options' => 'nosniff',
+-        ]);
++        ])->deleteFileAfterSend(true);
+     }
+ }
+diff --git a/tests/Feature/DapodikCsvImportTest.php b/tests/Feature/DapodikCsvImportTest.php
+--- a/tests/Feature/DapodikCsvImportTest.php
++++ b/tests/Feature/DapodikCsvImportTest.php
+@@ -145,6 +145,35 @@
+         $this->assertDatabaseCount('students', 0);
+     }
+ 
++    public function test_helper_download_pins_the_configured_https_origin_into_the_zip(): void
++    {
++        config(['app.url' => 'https://raporpaud.test']);
++
++        $response = $this->get(route('app.dapodik-helper.download', ['tenant' => $this->tenant->slug]));
++        $response->assertOk()->assertDownload('raporpaud-dapodik-helper.zip');
++
++        $archivePath = $response->baseResponse->getFile()->getPathname();
++        $archive = new \\ZipArchive();
++        $this->assertSame(true, $archive->open($archivePath));
++        try {
++            $helper = $archive->getFromName('RaporPAUD-DapodikHelper.ps1');
++            $this->assertIsString($helper);
++            $this->assertStringContainsString(base64_encode('https://raporpaud.test'), $helper);
++            $this->assertStringNotContainsString('__RAPORPAUD_TRUSTED_APP_ORIGIN_B64__', $helper);
++        } finally {
++            $archive->close();
++            @unlink($archivePath);
++        }
++    }
++
++    public function test_helper_download_rejects_untrusted_http_app_url(): void
++    {
++        config(['app.url' => 'http://raporpaud.example']);
++
++        $this->get(route('app.dapodik-helper.download', ['tenant' => $this->tenant->slug]))
++            ->assertStatus(503);
++    }
++
+     public function test_helper_ticket_upload_is_single_use_and_returns_preview_to_same_tenant(): void
+     {
+         config(['app.url' => 'https://raporpaud.test']);
+diff --git a/tools/dapodik/README.md b/tools/dapodik/README.md
+--- a/tools/dapodik/README.md
++++ b/tools/dapodik/README.md
+@@ -11,7 +11,7 @@
+ 
+ ## Status
+ 
+-Paket helper di `helper/raporpaud-dapodik-helper.zip` adalah prototipe untuk staging dan **belum diuji pada Windows**. Paket belum ditandatangani code-signing; jangan distribusikan secara luas atau pasang dari sumber yang tidak diverifikasi. Alur unggah CSV manual masih tersedia sebagai fallback.
++Helper tetap prototipe untuk staging dan **belum diuji pada Windows** atau ditandatangani code-signing. ZIP dibuat khusus saat diunduh dari halaman `/app`, dengan origin HTTPS `APP_URL` dipin di skrip helper; paket generik tidak disajikan. Jangan pasang dari salinan ZIP lama atau gunakan data sekolah nyata sebelum review dan uji Windows. Alur unggah CSV manual masih tersedia sebagai fallback.
+ 
+ ## Alur operator yang direncanakan
+ 
+@@ -19,7 +19,7 @@
+ 2. NPSN ditampilkan dari profil tenant. Operator memilih Rombel dan/atau Murid; impor Murid mensyaratkan Rombel atau pemetaan yang sudah ada.
+ 3. Aplikasi membuat tiket impor sementara lalu membuka handler lokal `raporpaud-dapodik://` yang terdaftar saat pemasangan helper.
+ 4. Helper meminta alamat Web Service yang dapat dijangkau PC operator dan key tersembunyi. Pastikan alamat hanya lokal/LAN/Tailscale yang diizinkan.
+-5. Helper memverifikasi NPSN melalui `getSekolah`, meminta persetujuan `EXPORT`, mengambil data yang dipilih, mengirim allowlist melalui HTTPS, lalu membuka halaman pratinjau.
++5. Helper hanya menerima origin yang dipin dalam ZIP khusus situs tersebut, memverifikasi NPSN melalui `getSekolah`, meminta persetujuan `EXPORT`, mengambil data yang dipilih, mengirim allowlist melalui HTTPS, lalu membuka halaman pratinjau dari origin yang sama.
+ 6. Operator meninjau NPSN, ringkasan, konflik dan pemetaan sebelum mengonfirmasi penerapan. Penerapan dilakukan secara transaksional.
+ 
+ ## Pemasangan helper pada Windows
+diff --git a/tools/dapodik/helper/README-INSTALL.md b/tools/dapodik/helper/README-INSTALL.md
+--- a/tools/dapodik/helper/README-INSTALL.md
++++ b/tools/dapodik/helper/README-INSTALL.md
+@@ -1,10 +1,10 @@
+ # Helper lokal RaporPAUD Dapodik — paket uji Windows
+ 
+-Paket ini untuk uji staging. Helper berjalan di Windows yang dapat menjangkau Web Service Dapodik. Ia meminta key di konsol secara tersembunyi dan tidak menyimpan atau mengirim key ke RaporPAUD.
++Paket ini untuk uji staging dan dibuat khusus oleh situs RaporPAUD tempat paket diunduh. Origin HTTPS situs tersebut dipin ke helper; helper menolak tautan peluncur atau pratinjau dari origin lain. Helper berjalan di Windows yang dapat menjangkau Web Service Dapodik. Ia meminta key di konsol secara tersembunyi dan tidak menyimpan atau mengirim key ke RaporPAUD.
+ 
+ ## Instalasi per-user
+ 
+-1. Unduh ZIP helper dari halaman `/app` tenant yang benar dan ekstrak ke folder lokal.
++1. Unduh ZIP helper hanya dari halaman `/app` tenant yang benar dan ekstrak ke folder lokal. Jangan gunakan ZIP generik atau salinan dari situs lain; setiap unduhan dipin ke origin HTTPS situs tersebut.
+ 2. Baca skrip `Install-Helper.ps1` terlebih dahulu. Paket uji awal belum ditandatangani code-signing; Windows dapat menampilkan peringatan.
+ 3. Dari PowerShell di folder hasil ekstrak, jalankan:
+ 
+diff --git a/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1 b/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
+--- a/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
++++ b/tools/dapodik/helper/RaporPAUD-DapodikHelper.ps1
+@@ -5,13 +5,22 @@
+ )
+ 
+ $ErrorActionPreference = 'Stop'
++$trustedAppOriginB64 = '__RAPORPAUD_TRUSTED_APP_ORIGIN_B64__'
++$trustedAppOrigin = if ($trustedAppOriginB64 -ceq '__RAPORPAUD_TRUSTED_APP_ORIGIN_B64__') {
++    ''
++} else {
++    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($trustedAppOriginB64))
++}
+ $secureToken = $null
+ $dapodikToken = $null
+ $httpClient = $null
+ $form = $null
+ 
+ function Get-LaunchParameters {
+-    param([Parameter(Mandatory = $true)][string] $Value)
++    param(
++        [Parameter(Mandatory = $true)][string] $Value,
++        [Parameter(Mandatory = $true)][string] $TrustedAppOrigin
++    )
+ 
+     $uri = $null
+     if (-not [Uri]::TryCreate($Value, [UriKind]::Absolute, [ref] $uri) -or $uri.Scheme -cne 'raporpaud-dapodik') {
+@@ -39,15 +48,24 @@
+ 
+     $appUri = $null
+     $returnUri = $null
+-    if (-not [Uri]::TryCreate($values.app_url, [UriKind]::Absolute, [ref] $appUri) -or
++    $trustedUri = $null
++    if (-not [Uri]::TryCreate($TrustedAppOrigin, [UriKind]::Absolute, [ref] $trustedUri) -or
++        -not [Uri]::TryCreate($values.app_url, [UriKind]::Absolute, [ref] $appUri) -or
+         -not [Uri]::TryCreate($values.return_url, [UriKind]::Absolute, [ref] $returnUri)) {
+         throw 'Alamat aplikasi pada sesi helper tidak valid.'
+     }
+-    if ($appUri.Scheme -cne 'https' -and $appUri.Host -notin @('localhost', '127.0.0.1')) {
+-        throw 'Helper hanya mengirim data ke aplikasi melalui HTTPS.'
+-    }
+-    if ($returnUri.Scheme -cne $appUri.Scheme -or $returnUri.Host -cne $appUri.Host -or $returnUri.Port -ne $appUri.Port) {
+-        throw 'Alamat pratinjau tidak cocok dengan alamat aplikasi.'
++    if ($trustedUri.Scheme -cne 'https' -and $trustedUri.Host -notin @('localhost', '127.0.0.1', '::1')) {
++        throw 'Paket helper memiliki origin tepercaya yang tidak aman.'
++    }
++
++    $trustedOrigin = $trustedUri.GetLeftPart([UriPartial]::Authority)
++    $appOrigin = $appUri.GetLeftPart([UriPartial]::Authority)
++    $returnOrigin = $returnUri.GetLeftPart([UriPartial]::Authority)
++    if ($appOrigin -cne $trustedOrigin) {
++        throw 'Tautan ini bukan berasal dari situs RaporPAUD yang dipercaya oleh paket helper. Unduh helper dari situs RaporPAUD yang benar.'
++    }
++    if ($returnOrigin -cne $trustedOrigin) {
++        throw 'Alamat pratinjau tidak cocok dengan situs RaporPAUD tepercaya.'
+     }
+ 
+     $datasets = @($values.datasets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+@@ -156,7 +174,7 @@
+ }
+ 
+ try {
+-    $launch = Get-LaunchParameters -Value $LaunchUri
++    $launch = Get-LaunchParameters -Value $LaunchUri -TrustedAppOrigin $trustedAppOrigin
+     Write-Host 'RaporPAUD - helper lokal Dapodik' -ForegroundColor Cyan
+     Write-Host "NPSN tenant: $($launch.Npsn)"
+     Write-Host "Data dipilih: $($launch.Datasets -join ', ')"
+@@ -256,9 +274,14 @@
+     }
+     $responseJson = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+     if ([string]::IsNullOrWhiteSpace($responseJson.preview_url)) { throw 'Server tidak mengembalikan tautan pratinjau.' }
++    $previewUri = $null
++    if (-not [Uri]::TryCreate([string] $responseJson.preview_url, [UriKind]::Absolute, [ref] $previewUri) -or
++        $previewUri.GetLeftPart([UriPartial]::Authority) -cne $trustedAppOrigin.TrimEnd('/')) {
++        throw 'Tautan pratinjau tidak berasal dari origin RaporPAUD yang dipin dalam helper.'
++    }
+ 
+     Write-Host 'Data terpilih berhasil dikirim melalui HTTPS. Tiket helper hanya berlaku sekali.' -ForegroundColor Green
+-    Start-Process -FilePath $responseJson.preview_url
++    Start-Process -FilePath $previewUri.AbsoluteUri
+ }
+ catch {
+     Write-Error $_.Exception.Message
+diff --git a/tools/dapodik/helper/raporpaud-dapodik-helper.zip b/tools/dapodik/helper/raporpaud-dapodik-helper.zip
+deleted file mode 100644
+index 0ffd46d8dd734c02ac74007a373352caba52ff14..0000000000000000000000000000000000000000
+GIT binary patch
+literal 0
+HcmV?d00001
+
+literal 6555
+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
+

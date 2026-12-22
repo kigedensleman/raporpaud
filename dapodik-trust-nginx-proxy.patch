@@ -1,0 +1,20 @@
+diff --git a/bootstrap/app.php b/bootstrap/app.php
+--- a/bootstrap/app.php
++++ b/bootstrap/app.php
+@@ -12,8 +12,14 @@
+         health: '/up',
+     )
+     ->withMiddleware(function (Middleware $middleware): void {
+-    // $middleware->use(\App\Http\Middleware\EnsureTenantContext::class);
+-})
++        $middleware->trustProxies(
++            at: ['127.0.0.1'],
++            headers: Request::HEADER_X_FORWARDED_FOR
++                | Request::HEADER_X_FORWARDED_HOST
++                | Request::HEADER_X_FORWARDED_PORT
++                | Request::HEADER_X_FORWARDED_PROTO,
++        );
++    })
+     ->withExceptions(function (Exceptions $exceptions): void {
+         $exceptions->shouldRenderJsonWhen(
+             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),

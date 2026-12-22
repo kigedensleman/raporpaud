@@ -1,0 +1,1247 @@
+diff --git a/app/Filament/App/Resources/Academic/Students/Pages/ListStudents.php b/app/Filament/App/Resources/Academic/Students/Pages/ListStudents.php
+--- a/app/Filament/App/Resources/Academic/Students/Pages/ListStudents.php
++++ b/app/Filament/App/Resources/Academic/Students/Pages/ListStudents.php
+@@ -3,9 +3,9 @@
+ namespace App\Filament\App\Resources\Academic\Students\Pages;
+ 
+ use App\Filament\App\Resources\Academic\Students\StudentResource;
+-use App\Filament\Imports\Academic\StudentImporter;
++use Filament\Actions\Action;
+ use Filament\Actions\CreateAction;
+-use Filament\Actions\ImportAction;
++use Filament\Facades\Filament;
+ use Filament\Resources\Pages\ListRecords;
+ 
+ class ListStudents extends ListRecords
+@@ -15,10 +15,12 @@
+     protected function getHeaderActions(): array
+     {
+         return [
+-            ImportAction::make()
+-                ->importer(StudentImporter::class)
+-                ->label('Import Data Siswa (CSV)')
+-                ->color('info'),
++            Action::make('dapodikImport')
++                ->label('Impor Dapodik (aman)')
++                ->icon('heroicon-o-arrow-up-tray')
++                ->color('success')
++                ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin' && Filament::getTenant() !== null)
++                ->url(fn (): string => route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])),
+             CreateAction::make()
+                 ->label('Tambah Siswa'),
+         ];
+diff --git a/routes/web.php b/routes/web.php
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -2,6 +2,7 @@
+ 
+ use Illuminate\Support\Facades\Route;
+ use App\Http\Controllers\Paud\PrintPaudReportController;
++use App\Http\Controllers\Academic\DapodikCsvImportController;
+ use App\Models\User;
+ use Illuminate\Support\Facades\Auth;
+ 
+@@ -10,6 +11,10 @@
+     return view('welcome');
+ });
+ Route::middleware(['auth'])->group(function () {
++    Route::match(['get', 'post'], '/app/{tenant:slug}/dapodik-import', DapodikCsvImportController::class)
++        ->middleware('throttle:20,1')
++        ->name('app.dapodik-import');
++
+     Route::get('/paud/report/{report}/print', PrintPaudReportController::class)
+         ->name('paud.report.print');
+ });
+diff --git a/app/Http/Controllers/Academic/DapodikCsvImportController.php b/app/Http/Controllers/Academic/DapodikCsvImportController.php
+new file mode 100644
+--- /dev/null
++++ b/app/Http/Controllers/Academic/DapodikCsvImportController.php
+@@ -0,0 +1,498 @@
++<?php
++
++namespace App\Http\Controllers\Academic;
++
++use App\Http\Controllers\Controller;
++use App\Models\Academic\AcademicPeriod;
++use App\Models\Academic\ClassGroup;
++use App\Models\Academic\Student;
++use App\Models\Core\Tenant;
++use Carbon\CarbonImmutable;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use RuntimeException;
++use Throwable;
++
++class DapodikCsvImportController extends Controller
++{
++    private const MAX_ROWS = 5000;
++    private const MAX_FILE_KB = 10240;
++
++    public function __invoke(Request $request, Tenant $tenant)
++    {
++        $this->authorizeTenant($request, $tenant);
++
++        if ($request->isMethod('get')) {
++            $pending = $this->pendingImport($request, $tenant);
++            $preview = null;
++
++            if ($pending) {
++                try {
++                    $this->assertPendingFiles($pending, $tenant);
++                    $preview = $this->analyze($pending, $tenant);
++                } catch (Throwable) {
++                    $this->forgetPending($request, $tenant, $pending);
++                    $request->session()->flash('error', 'Pratinjau kedaluwarsa atau file sementara tidak valid. Unggah kembali kedua CSV.');
++                }
++            }
++
++            return response()
++                ->view('filament.app.pages.dapodik-csv-import', [
++                    'tenant' => $tenant,
++                    'preview' => $preview,
++                ])
++                ->header('Cache-Control', 'no-store, private');
++        }
++
++        $action = $request->input('action');
++
++        if ($action === 'cancel') {
++            $this->forgetPending($request, $tenant, $this->pendingImport($request, $tenant));
++
++            return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++                ->with('status', 'Pratinjau dibatalkan; tidak ada data Dapodik yang diterapkan.');
++        }
++
++        if ($action === 'preview') {
++            return $this->previewUpload($request, $tenant);
++        }
++
++        if ($action === 'apply') {
++            return $this->applyImport($request, $tenant);
++        }
++
++        abort(400, 'Aksi impor tidak dikenal.');
++    }
++
++    private function authorizeTenant(Request $request, Tenant $tenant): void
++    {
++        $user = $request->user();
++
++        abort_unless($user && (int) $user->tenant_id === (int) $tenant->id, 404);
++        abort_unless($user->role === 'tenant_admin', 403);
++        abort_unless($tenant->hasActiveSubscription(), 403);
++        abort_unless(filled($tenant->npsn), 403, 'Isi NPSN lembaga terlebih dahulu.');
++    }
++
++    private function previewUpload(Request $request, Tenant $tenant)
++    {
++        $validated = $request->validate([
++            'class_csv' => ['required', 'file', 'max:' . self::MAX_FILE_KB],
++            'student_csv' => ['required', 'file', 'max:' . self::MAX_FILE_KB],
++        ]);
++
++        $this->forgetPending($request, $tenant, $this->pendingImport($request, $tenant));
++
++        $disk = Storage::disk('local');
++        $directory = 'dapodik-imports/' . $tenant->id . '/' . Str::uuid();
++        $classPath = $validated['class_csv']->storeAs($directory, 'class-groups.csv', 'local');
++        $studentPath = $validated['student_csv']->storeAs($directory, 'students.csv', 'local');
++
++        $pending = [
++            'directory' => $directory,
++            'class_path' => $classPath,
++            'student_path' => $studentPath,
++            'class_hash' => hash('sha256', $disk->get($classPath)),
++            'student_hash' => hash('sha256', $disk->get($studentPath)),
++            'tenant_id' => $tenant->id,
++            'created_at' => now()->timestamp,
++        ];
++
++        try {
++            $this->assertPendingFiles($pending, $tenant);
++            $this->analyze($pending, $tenant);
++        } catch (Throwable $exception) {
++            $disk->deleteDirectory($directory);
++            report($exception);
++
++            return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++                ->with('error', $exception instanceof RuntimeException
++                    ? $exception->getMessage()
++                    : 'CSV gagal dibaca. Periksa format berkas, lalu coba unggah kembali.');
++        }
++
++        $request->session()->put($this->sessionKey($tenant), $pending);
++
++        return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++            ->with('status', 'Pratinjau siap. Belum ada data yang diubah. Periksa konflik dan ringkasan sebelum menerapkan.');
++    }
++
++    private function applyImport(Request $request, Tenant $tenant)
++    {
++        $request->validate([
++            'confirm_npsn' => ['required', 'string', 'in:' . $tenant->npsn],
++        ], [
++            'confirm_npsn.in' => 'NPSN konfirmasi harus sama persis dengan NPSN lembaga.',
++        ]);
++
++        $pending = $this->pendingImport($request, $tenant);
++        abort_unless($pending, 419, 'Tidak ada pratinjau aktif. Unggah kedua CSV kembali.');
++        try {
++            $this->assertPendingFiles($pending, $tenant);
++            $analysis = $this->analyze($pending, $tenant);
++        } catch (Throwable $exception) {
++            report($exception);
++            $this->forgetPending($request, $tenant, $pending);
++
++            return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++                ->with('error', 'Pratinjau tidak lagi valid atau CSV gagal dibaca. Unggah kembali kedua berkas.');
++        }
++
++        if (! empty($analysis['errors'])) {
++            return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++                ->with('error', 'Ada konflik atau data tidak valid. Tidak ada perubahan diterapkan. Perbaiki CSV atau data lembaga, lalu unggah ulang.');
++        }
++
++        try {
++            $counts = DB::transaction(function () use ($pending, $tenant): array {
++                $classRows = $this->readCsv($pending['class_path'], [
++                    'NPSN Dapodik', 'ID Rombel Dapodik', 'Nama Kelompok Kelas', 'Tingkat', 'Semester ID',
++                ]);
++                $studentRows = $this->readCsv($pending['student_path'], [
++                    'NPSN Dapodik', 'ID Dapodik', 'ID Rombel Dapodik', 'Nama Lengkap',
++                    'Jenis Kelamin (L/P)', 'NIS', 'NISN', 'Tempat Lahir', 'Tanggal Lahir', 'Kelompok Kelas',
++                ]);
++                $period = $this->activePeriod($tenant);
++                $classMap = [];
++
++                foreach ($classRows as $row) {
++                    $record = ClassGroup::updateOrCreate(
++                        [
++                            'tenant_id' => $tenant->id,
++                            'academic_period_id' => $period->id,
++                            'dapodik_id' => trim($row['ID Rombel Dapodik']),
++                        ],
++                        [
++                            'name' => trim($row['Nama Kelompok Kelas']),
++                            'level' => $this->nullableValue($row['Tingkat']),
++                            'dapodik_semester_id' => $this->nullableValue($row['Semester ID']),
++                        ]
++                    );
++                    $classMap[trim($row['ID Rombel Dapodik'])] = $record->id;
++                }
++
++                $created = 0;
++                $updated = 0;
++                foreach ($studentRows as $row) {
++                    $dapodikId = trim($row['ID Dapodik']);
++                    $nisn = $this->nullableValue($row['NISN']);
++                    $nis = $this->nullableValue($row['NIS']);
++                    $student = $this->resolveStudent($tenant, $dapodikId, $nisn, $nis);
++                    $isNew = ! $student->exists;
++
++                    $student->tenant_id = $tenant->id;
++                    $student->dapodik_id = $dapodikId;
++                    $student->full_name = trim($row['Nama Lengkap']);
++                    $student->gender = strtoupper(trim($row['Jenis Kelamin (L/P)']));
++                    $this->fillWhenPresent($student, 'nis', $nis);
++                    $this->fillWhenPresent($student, 'nisn', $nisn);
++                    $this->fillWhenPresent($student, 'birth_place', $row['Tempat Lahir']);
++                    $this->fillWhenPresent($student, 'birth_date', $row['Tanggal Lahir']);
++
++                    $rombelId = trim($row['ID Rombel Dapodik']);
++                    if ($rombelId !== '' && isset($classMap[$rombelId])) {
++                        $student->class_group_id = $classMap[$rombelId];
++                    } elseif ($rombelId !== '') {
++                        $existingClass = ClassGroup::query()
++                            ->where('tenant_id', $tenant->id)
++                            ->where('academic_period_id', $period->id)
++                            ->where('dapodik_id', $rombelId)
++                            ->first();
++                        if (! $existingClass) {
++                            throw new RuntimeException('Rombel tidak ditemukan lagi pada periode aktif saat penerapan.');
++                        }
++                        $student->class_group_id = $existingClass->id;
++                    }
++                    if ($isNew) {
++                        $student->status = 'active';
++                    }
++                    $student->save();
++
++                    $isNew ? $created++ : $updated++;
++                }
++
++                return ['classes' => count($classRows), 'created' => $created, 'updated' => $updated];
++            });
++        } catch (Throwable $exception) {
++            report($exception);
++
++            return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++                ->with('error', 'Impor dibatalkan. Tidak ada perubahan yang tersimpan. Periksa data kelas aktif dan konflik NIS/NISN.');
++        }
++
++        $this->forgetPending($request, $tenant, $pending);
++
++        return redirect()->route('app.dapodik-import', ['tenant' => $tenant->slug])
++            ->with('status', "Impor selesai: {$counts['classes']} rombel diperiksa; {$counts['created']} murid baru; {$counts['updated']} murid diperbarui. Data yang tidak ada di CSV tidak dihapus.");
++    }
++
++    private function analyze(array $pending, Tenant $tenant): array
++    {
++        $errors = [];
++        $periods = $tenant->academicPeriods()->where('is_active', true)->get();
++        if ($periods->count() !== 1) {
++            $errors[] = 'Harus ada tepat satu tahun/semester aktif di /app sebelum impor Dapodik.';
++            $period = null;
++        } else {
++            $period = $periods->first();
++        }
++
++        $classRows = $this->readCsv($pending['class_path'], [
++            'NPSN Dapodik', 'ID Rombel Dapodik', 'Nama Kelompok Kelas', 'Tingkat', 'Semester ID',
++        ]);
++        $studentRows = $this->readCsv($pending['student_path'], [
++            'NPSN Dapodik', 'ID Dapodik', 'ID Rombel Dapodik', 'Nama Lengkap',
++            'Jenis Kelamin (L/P)', 'NIS', 'NISN', 'Tempat Lahir', 'Tanggal Lahir', 'Kelompok Kelas',
++        ]);
++
++        if (count($classRows) > self::MAX_ROWS || count($studentRows) > self::MAX_ROWS) {
++            $errors[] = 'Batas impor adalah ' . self::MAX_ROWS . ' baris per CSV.';
++        }
++
++        $classIds = [];
++        $classCounts = ['new' => 0, 'update' => 0];
++        foreach ($classRows as $index => $row) {
++            $line = $index + 2;
++            $this->validateNpsn($row['NPSN Dapodik'] ?? '', $tenant, $line, $errors);
++            $id = trim((string) ($row['ID Rombel Dapodik'] ?? ''));
++            $name = trim((string) ($row['Nama Kelompok Kelas'] ?? ''));
++            if ($id === '' || $name === '') {
++                $errors[] = "CSV rombel baris {$line}: ID rombel atau nama kosong.";
++                continue;
++            }
++            if (isset($classIds[$id])) {
++                $errors[] = "CSV rombel baris {$line}: ID rombel duplikat.";
++                continue;
++            }
++            $classIds[$id] = true;
++            $existing = $period ? ClassGroup::query()
++                ->where('tenant_id', $tenant->id)
++                ->where('academic_period_id', $period->id)
++                ->where('dapodik_id', $id)
++                ->first() : null;
++            $classCounts[$existing ? 'update' : 'new']++;
++        }
++
++        $studentIds = [];
++        $seenNisn = [];
++        $seenNis = [];
++        $studentCounts = ['new' => 0, 'update' => 0];
++        $sample = [];
++        foreach ($studentRows as $index => $row) {
++            $line = $index + 2;
++            $this->validateNpsn($row['NPSN Dapodik'] ?? '', $tenant, $line, $errors);
++            $dapodikId = trim((string) ($row['ID Dapodik'] ?? ''));
++            $name = trim((string) ($row['Nama Lengkap'] ?? ''));
++            $gender = strtoupper(trim((string) ($row['Jenis Kelamin (L/P)'] ?? '')));
++
++            if ($dapodikId === '' || $name === '') {
++                $errors[] = "CSV murid baris {$line}: ID Dapodik atau nama kosong.";
++                continue;
++            }
++            if (! in_array($gender, ['L', 'P'], true)) {
++                $errors[] = "CSV murid baris {$line}: jenis kelamin harus L atau P.";
++                continue;
++            }
++            if (isset($studentIds[$dapodikId])) {
++                $errors[] = "CSV murid baris {$line}: ID Dapodik duplikat.";
++                continue;
++            }
++            $studentIds[$dapodikId] = true;
++
++            $nisn = $this->nullableValue($row['NISN'] ?? null);
++            $nis = $this->nullableValue($row['NIS'] ?? null);
++            if ($nisn !== null && isset($seenNisn[$nisn])) {
++                $errors[] = "CSV murid baris {$line}: NISN duplikat pada berkas.";
++            } elseif ($nisn !== null) {
++                $seenNisn[$nisn] = true;
++            }
++            if ($nis !== null && isset($seenNis[$nis])) {
++                $errors[] = "CSV murid baris {$line}: NIS duplikat pada berkas.";
++            } elseif ($nis !== null) {
++                $seenNis[$nis] = true;
++            }
++            try {
++                $existing = $this->resolveStudent($tenant, $dapodikId, $nisn, $nis);
++            } catch (RuntimeException $exception) {
++                $errors[] = "CSV murid baris {$line}: konflik identitas NIS/NISN.";
++                continue;
++            }
++            $studentCounts[$existing->exists ? 'update' : 'new']++;
++
++            $classDapodikId = trim((string) ($row['ID Rombel Dapodik'] ?? ''));
++            if ($classDapodikId !== '' && ! isset($classIds[$classDapodikId])) {
++                $existingClass = $period ? ClassGroup::query()
++                    ->where('tenant_id', $tenant->id)
++                    ->where('academic_period_id', $period->id)
++                    ->where('dapodik_id', $classDapodikId)
++                    ->exists() : false;
++                if (! $existingClass) {
++                    $errors[] = "CSV murid baris {$line}: ID rombel tidak ada di CSV rombel atau semester aktif.";
++                }
++            }
++
++            $birthDate = trim((string) ($row['Tanggal Lahir'] ?? ''));
++            if ($birthDate !== '' && ! $this->isIsoDate($birthDate)) {
++                $errors[] = "CSV murid baris {$line}: tanggal lahir harus berformat YYYY-MM-DD.";
++            }
++
++            if (count($sample) < 12) {
++                $sample[] = [
++                    'nama' => $name,
++                    'status' => $existing->exists ? 'Akan diperbarui' : 'Akan ditambahkan',
++                    'rombel' => trim((string) ($row['Kelompok Kelas'] ?? '')),
++                ];
++            }
++        }
++
++        return [
++            'class_count' => count($classRows),
++            'student_count' => count($studentRows),
++            'classes' => $classCounts,
++            'students' => $studentCounts,
++            'errors' => array_values(array_unique($errors)),
++            'sample' => $sample,
++            'period_name' => $period?->name,
++        ];
++    }
++
++    private function resolveStudent(Tenant $tenant, string $dapodikId, ?string $nisn, ?string $nis): Student
++    {
++        $query = Student::query()->where('tenant_id', $tenant->id);
++        $byDapodik = (clone $query)->where('dapodik_id', $dapodikId)->first();
++        $byNisn = $nisn ? (clone $query)->where('nisn', $nisn)->first() : null;
++        $byNis = $nis ? (clone $query)->where('nis', $nis)->first() : null;
++
++        foreach ([$byNisn, $byNis] as $legacyMatch) {
++            if ($legacyMatch && (! $byDapodik || (int) $legacyMatch->id !== (int) $byDapodik->id)) {
++                // NIS/NISN are conflict detectors only; they are never used to auto-merge records.
++                throw new RuntimeException('NIS/NISN points to a record other than the exact Dapodik ID match.');
++            }
++        }
++
++        return $byDapodik ?? new Student();
++    }
++
++    private function activePeriod(Tenant $tenant): AcademicPeriod
++    {
++        $periods = $tenant->academicPeriods()->where('is_active', true)->get();
++        if ($periods->count() !== 1) {
++            throw new RuntimeException('Exactly one active academic period is required.');
++        }
++
++        return $periods->first();
++    }
++
++    private function readCsv(string $path, array $requiredHeaders): array
++    {
++        $stream = Storage::disk('local')->readStream($path);
++        if (! is_resource($stream)) {
++            throw new RuntimeException('CSV sementara tidak tersedia.');
++        }
++
++        try {
++            $headers = fgetcsv($stream, 0, ',', '"', '\\');
++            if (! is_array($headers)) {
++                throw new RuntimeException('CSV kosong atau tidak dapat dibaca.');
++            }
++            $headers[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string) ($headers[0] ?? ''));
++            $headers = array_map(static fn ($header): string => trim((string) $header), $headers);
++            $missing = array_diff($requiredHeaders, $headers);
++            if ($missing !== []) {
++                throw new RuntimeException('Kolom CSV wajib tidak lengkap: ' . implode(', ', $missing));
++            }
++
++            $rows = [];
++            while (($values = fgetcsv($stream, 0, ',', '"', '\\')) !== false) {
++                if ($values === [null] || $values === []) {
++                    continue;
++                }
++                $row = [];
++                foreach ($headers as $index => $header) {
++                    $row[$header] = trim((string) ($values[$index] ?? ''));
++                }
++                $rows[] = $row;
++                if (count($rows) > self::MAX_ROWS) {
++                    throw new RuntimeException('CSV melebihi batas ' . self::MAX_ROWS . ' baris.');
++                }
++            }
++
++            return $rows;
++        } finally {
++            fclose($stream);
++        }
++    }
++
++    private function validateNpsn(string $sourceNpsn, Tenant $tenant, int $line, array &$errors): void
++    {
++        if ($sourceNpsn === '' || ! hash_equals((string) $tenant->npsn, $sourceNpsn)) {
++            $errors[] = "CSV baris {$line}: NPSN sumber tidak cocok dengan tenant yang sedang aktif.";
++        }
++    }
++
++    private function nullableValue(?string $value): ?string
++    {
++        $value = trim((string) $value);
++
++        return $value === '' ? null : $value;
++    }
++
++    private function fillWhenPresent(Student $student, string $attribute, ?string $value): void
++    {
++        $value = $this->nullableValue($value);
++        if ($value !== null) {
++            $student->{$attribute} = $value;
++        }
++    }
++
++    private function isIsoDate(string $value): bool
++    {
++        $date = CarbonImmutable::createFromFormat('!Y-m-d', $value);
++
++        return $date !== false && $date->format('Y-m-d') === $value;
++    }
++
++    private function pendingImport(Request $request, Tenant $tenant): ?array
++    {
++        $pending = $request->session()->get($this->sessionKey($tenant));
++        if (! is_array($pending) || (int) ($pending['tenant_id'] ?? 0) !== (int) $tenant->id) {
++            return null;
++        }
++        if ((int) ($pending['created_at'] ?? 0) < now()->subMinutes(30)->timestamp) {
++            $this->forgetPending($request, $tenant, $pending);
++            return null;
++        }
++
++        return $pending;
++    }
++
++    private function assertPendingFiles(array $pending, Tenant $tenant): void
++    {
++        $prefix = 'dapodik-imports/' . $tenant->id . '/';
++        foreach (['class_path' => 'class_hash', 'student_path' => 'student_hash'] as $pathKey => $hashKey) {
++            $path = (string) ($pending[$pathKey] ?? '');
++            if (! Str::startsWith($path, $prefix) || ! Storage::disk('local')->exists($path)) {
++                throw new RuntimeException('Temporary upload missing or outside tenant directory.');
++            }
++            $actualHash = hash('sha256', Storage::disk('local')->get($path));
++            if (! hash_equals((string) ($pending[$hashKey] ?? ''), $actualHash)) {
++                throw new RuntimeException('Temporary upload changed after preview.');
++            }
++        }
++    }
++
++    private function forgetPending(Request $request, Tenant $tenant, ?array $pending): void
++    {
++        if ($pending && isset($pending['directory'])) {
++            Storage::disk('local')->deleteDirectory((string) $pending['directory']);
++        }
++        $request->session()->forget($this->sessionKey($tenant));
++    }
++
++    private function sessionKey(Tenant $tenant): string
++    {
++        return 'dapodik_import.pending.tenant_' . $tenant->id;
++    }
++}
+diff --git a/database/migrations/2026_12_17_233000_add_dapodik_source_ids_to_class_groups_and_students.php b/database/migrations/2026_12_17_233000_add_dapodik_source_ids_to_class_groups_and_students.php
+new file mode 100644
+--- /dev/null
++++ b/database/migrations/2026_12_17_233000_add_dapodik_source_ids_to_class_groups_and_students.php
+@@ -0,0 +1,38 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::table('class_groups', function (Blueprint $table): void {
++            $table->string('dapodik_id', 64)->nullable()->after('id');
++            $table->string('dapodik_semester_id', 32)->nullable()->after('dapodik_id');
++            $table->unique(
++                ['tenant_id', 'academic_period_id', 'dapodik_id'],
++                'class_groups_tenant_period_dapodik_unique'
++            );
++        });
++
++        Schema::table('students', function (Blueprint $table): void {
++            $table->string('dapodik_id', 64)->nullable()->after('id');
++            $table->unique(['tenant_id', 'dapodik_id'], 'students_tenant_dapodik_unique');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::table('students', function (Blueprint $table): void {
++            $table->dropUnique('students_tenant_dapodik_unique');
++            $table->dropColumn('dapodik_id');
++        });
++
++        Schema::table('class_groups', function (Blueprint $table): void {
++            $table->dropUnique('class_groups_tenant_period_dapodik_unique');
++            $table->dropColumn(['dapodik_id', 'dapodik_semester_id']);
++        });
++    }
++};
+diff --git a/resources/views/filament/app/pages/dapodik-csv-import.blade.php b/resources/views/filament/app/pages/dapodik-csv-import.blade.php
+new file mode 100644
+--- /dev/null
++++ b/resources/views/filament/app/pages/dapodik-csv-import.blade.php
+@@ -0,0 +1,116 @@
++<!doctype html>
++<html lang="id">
++<head>
++    <meta charset="utf-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1">
++    <title>Impor data Dapodik — {{ $tenant->name }}</title>
++    <style>
++        * { box-sizing: border-box; }
++        body { margin: 0; padding: 28px 16px; background: #f3f7f5; color: #172b25; font: 15px/1.55 Arial, sans-serif; }
++        main { max-width: 980px; margin: 0 auto; }
++        a { color: #047857; text-decoration: none; }
++        .back { display: inline-block; margin-bottom: 16px; font-weight: 700; }
++        .card { background: #fff; border: 1px solid #dce8e2; border-radius: 16px; padding: 22px; margin: 16px 0; box-shadow: 0 5px 18px #183b2a0a; }
++        h1 { margin: 0 0 6px; font-size: 25px; }
++        h2 { margin: 0 0 12px; font-size: 18px; }
++        .muted { color: #5c7168; }
++        .warning { padding: 13px 15px; border-radius: 10px; background: #fff7df; color: #76580a; border: 1px solid #f0d98f; }
++        .success { padding: 13px 15px; border-radius: 10px; background: #e9f8ef; color: #126338; border: 1px solid #b8e2c8; margin: 12px 0; }
++        .error { padding: 13px 15px; border-radius: 10px; background: #fff0f0; color: #8b2525; border: 1px solid #f1c6c6; margin: 12px 0; }
++        label { display: block; font-weight: 700; margin: 14px 0 6px; }
++        input[type=file], input[type=text] { width: 100%; border: 1px solid #cddbd4; border-radius: 9px; padding: 11px; background: white; }
++        button { border: 0; border-radius: 9px; padding: 11px 16px; background: #047857; color: white; font-weight: 700; cursor: pointer; margin-top: 16px; }
++        button.secondary { background: #52665d; }
++        button.danger { background: #a43434; }
++        .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); margin: 12px 0; }
++        .stat { border: 1px solid #e0eae5; border-radius: 10px; padding: 12px; background: #fbfdfc; }
++        .stat strong { display: block; font-size: 22px; }
++        table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
++        th, td { padding: 9px 10px; border-bottom: 1px solid #e5ece8; text-align: left; vertical-align: top; }
++        th { background: #f3f7f5; }
++        ul { margin: 8px 0; padding-left: 22px; }
++        code { background: #eef4f0; border-radius: 4px; padding: 2px 4px; }
++    </style>
++</head>
++<body>
++<main>
++    <a class="back" href="{{ url('/app/' . $tenant->slug) }}">← Kembali ke /app</a>
++    <section class="card">
++        <h1>Impor Dapodik</h1>
++        <div class="muted">{{ $tenant->name }} · NPSN {{ $tenant->npsn }}</div>
++        <p>Unggah dua CSV dari konektor lokal. Sistem mencocokkan murid memakai ID Dapodik, menautkan rombel memakai ID rombel, dan membatasi perubahan ke lembaga ini.</p>
++        <div class="warning"><strong>Perlindungan:</strong> pratinjau tidak mengubah data. Saat diterapkan, data yang tidak ada di CSV tidak dihapus; nomor WhatsApp orang tua, foto, status murid, dan rapor yang sudah ada tidak ditimpa.</div>
++
++        @if (session('status')) <div class="success">{{ session('status') }}</div> @endif
++        @if (session('error')) <div class="error">{{ session('error') }}</div> @endif
++        @if ($errors->any())
++            <div class="error"><strong>Periksa berkas:</strong><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
++        @endif
++    </section>
++
++    @if (! $preview)
++        <section class="card">
++            <h2>1. Unggah untuk pratinjau</h2>
++            <p class="muted">Gunakan pasangan CSV yang baru diekspor oleh skrip konektor di folder lokal operator. Berkas harus memiliki kolom <code>NPSN Dapodik</code>, <code>ID Dapodik</code>, dan <code>ID Rombel Dapodik</code>; CSV lama tanpa kolom tersebut belum didukung.</p>
++            <form method="post" enctype="multipart/form-data" action="{{ route('app.dapodik-import', ['tenant' => $tenant->slug]) }}">
++                @csrf
++                <input type="hidden" name="action" value="preview">
++                <label for="class_csv">CSV rombel/kelas</label>
++                <input id="class_csv" type="file" name="class_csv" accept=".csv,text/csv" required>
++                <label for="student_csv">CSV murid</label>
++                <input id="student_csv" type="file" name="student_csv" accept=".csv,text/csv" required>
++                <button type="submit">Buat pratinjau (belum menerapkan perubahan)</button>
++            </form>
++        </section>
++    @else
++        <section class="card">
++            <h2>2. Ringkasan pratinjau</h2>
++            <p class="muted">Tahun/semester aktif: <strong>{{ $preview['period_name'] ?: 'belum diatur' }}</strong></p>
++            <div class="grid">
++                <div class="stat"><strong>{{ $preview['class_count'] }}</strong>baris rombel</div>
++                <div class="stat"><strong>{{ $preview['classes']['new'] }}</strong>rombel baru</div>
++                <div class="stat"><strong>{{ $preview['classes']['update'] }}</strong>rombel cocok untuk diperbarui</div>
++                <div class="stat"><strong>{{ $preview['student_count'] }}</strong>baris murid</div>
++                <div class="stat"><strong>{{ $preview['students']['new'] }}</strong>murid baru</div>
++                <div class="stat"><strong>{{ $preview['students']['update'] }}</strong>murid cocok untuk diperbarui</div>
++                <div class="stat"><strong>{{ count($preview['errors']) }}</strong>konflik/kesalahan</div>
++            </div>
++
++            @if ($preview['errors'])
++                <div class="error"><strong>Belum aman diterapkan. Perbaiki semua ini lalu unggah ulang:</strong>
++                    <ul>@foreach ($preview['errors'] as $issue)<li>{{ $issue }}</li>@endforeach</ul>
++                </div>
++            @else
++                <div class="success">Belum ada perubahan. Periksa contoh baris berikut sebelum menerapkan.</div>
++            @endif
++
++            @if ($preview['sample'])
++                <div style="overflow-x:auto">
++                    <table>
++                        <thead><tr><th>Nama murid</th><th>Rombel</th><th>Rencana</th></tr></thead>
++                        <tbody>@foreach ($preview['sample'] as $row)
++                            <tr><td>{{ $row['nama'] }}</td><td>{{ $row['rombel'] ?: '—' }}</td><td>{{ $row['status'] }}</td></tr>
++                        @endforeach</tbody>
++                    </table>
++                </div>
++            @endif
++
++            @if (! $preview['errors'])
++                <form method="post" action="{{ route('app.dapodik-import', ['tenant' => $tenant->slug]) }}">
++                    @csrf
++                    <input type="hidden" name="action" value="apply">
++                    <label for="confirm_npsn">Untuk menerapkan, ketik NPSN lembaga persis: {{ $tenant->npsn }}</label>
++                    <input id="confirm_npsn" type="text" name="confirm_npsn" inputmode="numeric" autocomplete="off" required>
++                    <button class="danger" type="submit">Terapkan pratinjau ini</button>
++                </form>
++            @endif
++            <form method="post" action="{{ route('app.dapodik-import', ['tenant' => $tenant->slug]) }}">
++                @csrf
++                <input type="hidden" name="action" value="cancel">
++                <button class="secondary" type="submit">Batalkan pratinjau</button>
++            </form>
++        </section>
++    @endif
++</main>
++</body>
++</html>
+diff --git a/tests/Feature/DapodikCsvImportTest.php b/tests/Feature/DapodikCsvImportTest.php
+new file mode 100644
+--- /dev/null
++++ b/tests/Feature/DapodikCsvImportTest.php
+@@ -0,0 +1,174 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Models\Academic\AcademicPeriod;
++use App\Models\Academic\ClassGroup;
++use App\Models\Academic\Student;
++use App\Models\Core\Tenant;
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Storage;
++use Tests\TestCase;
++
++class DapodikCsvImportTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private Tenant $tenant;
++    private User $operator;
++    private AcademicPeriod $period;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++
++        Storage::fake('local');
++        $this->tenant = Tenant::create([
++            'name' => 'PAUD Uji',
++            'slug' => 'paud-uji',
++            'institution_type' => 'paud',
++            'npsn' => '12345678',
++            'is_active' => true,
++        ]);
++        $this->operator = User::create([
++            'name' => 'Operator Uji',
++            'email' => 'operator@example.test',
++            'password' => 'password',
++            'tenant_id' => $this->tenant->id,
++            'role' => 'tenant_admin',
++            'is_active' => true,
++        ]);
++        $this->period = AcademicPeriod::create([
++            'tenant_id' => $this->tenant->id,
++            'academic_year' => '2026/2027',
++            'name' => 'Semester 1',
++            'is_active' => true,
++        ]);
++
++        $this->actingAs($this->operator);
++    }
++
++    public function test_preview_then_apply_creates_class_and_maps_students_by_dapodik_ids(): void
++    {
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), $this->uploadPayload())
++            ->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $this->assertDatabaseCount('students', 0);
++        $this->assertDatabaseCount('class_groups', 0);
++        $this->get(route('app.dapodik-import', ['tenant' => $this->tenant->slug]))
++            ->assertOk()
++            ->assertSee('Ringkasan pratinjau')
++            ->assertSee('Belum ada perubahan', false);
++
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), [
++            'action' => 'apply',
++            'confirm_npsn' => $this->tenant->npsn,
++        ])->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $class = ClassGroup::query()->where('tenant_id', $this->tenant->id)->firstOrFail();
++        $student = Student::query()->where('tenant_id', $this->tenant->id)->firstOrFail();
++        $this->assertSame('R-DAP-01', $class->dapodik_id);
++        $this->assertSame($class->id, $student->class_group_id);
++        $this->assertSame('PD-DAP-01', $student->dapodik_id);
++        $this->assertSame('Murid Uji', $student->full_name);
++    }
++
++    public function test_wrong_source_npsn_blocks_preview_and_does_not_write_records(): void
++    {
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), $this->uploadPayload('99999999'))
++            ->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $this->get(route('app.dapodik-import', ['tenant' => $this->tenant->slug]))
++            ->assertOk()
++            ->assertSee('NPSN sumber tidak cocok');
++        $this->assertDatabaseCount('students', 0);
++        $this->assertDatabaseCount('class_groups', 0);
++    }
++
++    public function test_existing_nisn_without_exact_dapodik_match_is_a_conflict_not_an_auto_merge(): void
++    {
++        Student::create([
++            'tenant_id' => $this->tenant->id,
++            'full_name' => 'Siswa Lama',
++            'gender' => 'L',
++            'nisn' => '0012345678',
++            'status' => 'active',
++        ]);
++
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), $this->uploadPayload('12345678', '0012345678'))
++            ->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $this->get(route('app.dapodik-import', ['tenant' => $this->tenant->slug]))
++            ->assertOk()
++            ->assertSee('konflik identitas NIS/NISN');
++        $this->assertDatabaseCount('students', 1);
++        $this->assertDatabaseCount('class_groups', 0);
++    }
++
++    public function test_existing_nis_without_exact_dapodik_match_is_also_a_conflict(): void
++    {
++        Student::create([
++            'tenant_id' => $this->tenant->id,
++            'full_name' => 'Siswa Lama',
++            'gender' => 'L',
++            'nis' => '1001',
++            'status' => 'active',
++        ]);
++
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), $this->uploadPayload('12345678', '0098765432'))
++            ->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $this->get(route('app.dapodik-import', ['tenant' => $this->tenant->slug]))
++            ->assertOk()
++            ->assertSee('konflik identitas NIS/NISN');
++        $this->assertDatabaseCount('students', 1);
++        $this->assertDatabaseCount('class_groups', 0);
++    }
++
++    public function test_database_failure_rolls_back_preceding_class_changes(): void
++    {
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), $this->uploadPayload())
++            ->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        DB::statement("CREATE TRIGGER fail_dapodik_student_insert BEFORE INSERT ON students BEGIN SELECT RAISE(ABORT, 'forced student insert failure'); END");
++
++        $this->post(route('app.dapodik-import', ['tenant' => $this->tenant->slug]), [
++            'action' => 'apply',
++            'confirm_npsn' => $this->tenant->npsn,
++        ])->assertRedirect(route('app.dapodik-import', ['tenant' => $this->tenant->slug]));
++
++        $this->assertDatabaseCount('class_groups', 0);
++        $this->assertDatabaseCount('students', 0);
++    }
++
++    public function test_operator_cannot_import_into_another_tenant(): void
++    {
++        $other = Tenant::create([
++            'name' => 'PAUD Lain',
++            'slug' => 'paud-lain',
++            'institution_type' => 'paud',
++            'npsn' => '87654321',
++            'is_active' => true,
++        ]);
++
++        $this->get(route('app.dapodik-import', ['tenant' => $other->slug]))->assertNotFound();
++    }
++
++    private function uploadPayload(string $npsn = '12345678', string $nisn = '0012345678'): array
++    {
++        return [
++            'action' => 'preview',
++            'class_csv' => UploadedFile::fake()->createWithContent('class-groups.csv', implode("\n", [
++                'NPSN Dapodik,ID Rombel Dapodik,Nama Kelompok Kelas,Tingkat,Semester ID',
++                "{$npsn},R-DAP-01,Kelompok A,TK-A,SEM-01",
++            ])),
++            'student_csv' => UploadedFile::fake()->createWithContent('students.csv', implode("\n", [
++                'NPSN Dapodik,ID Dapodik,ID Rombel Dapodik,Nama Lengkap,Jenis Kelamin (L/P),NIS,NISN,Tempat Lahir,Tanggal Lahir,Kelompok Kelas',
++                "{$npsn},PD-DAP-01,R-DAP-01,Murid Uji,L,1001,{$nisn},Jakarta,2021-05-12,Kelompok A",
++            ])),
++        ];
++    }
++}
+diff --git a/tools/dapodik/README.md b/tools/dapodik/README.md
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/README.md
+@@ -0,0 +1,51 @@
++# Konektor lokal Dapodik → RaporPAUD (pengembangan 1.3)
++
++Konektor PowerShell berjalan di PC Windows yang mengakses Web Service Dapodik lokal. Ia tidak membuka PostgreSQL Dapodik dan tidak mengirim data otomatis ke VPS. Versi ini mengekspor pasangan CSV lokal yang dapat diperiksa lalu diunggah secara manual melalui `/app`.
++
++> **Status:** pembaruan header NPSN dan aturan ID stabil untuk impor sedang disiapkan. Skrip belum diuji ulang di Windows bersama Web Service Dapodik. Jangan gunakan CSV lama dan jangan anggap ZIP v1.2 sebagai paket yang cocok dengan alur impor terbaru.
++
++## Cakupan dan pengamanan
++
++- Mode default hanya mengetes `getSekolah`; tidak mengambil data murid, tidak menulis file, dan tidak mengirim data ke internet.
++- Mode `-Export` meminta persetujuan eksplisit, lalu mengambil `getPesertaDidik` dan `getRombonganBelajar` dan menulis CSV di `%LOCALAPPDATA%\RaporPAUD\DapodikExport`.
++- CSV murid memuat NPSN sumber, ID Dapodik peserta didik, ID rombel, nama, NIS/NISN, jenis kelamin, tempat/tanggal lahir, dan nama rombel bila tersedia. Baris tanpa nama atau ID Dapodik tidak diekspor; sistem impor tidak menggunakan nama/NIS/NISN untuk menggabungkan murid secara otomatis.
++- CSV rombel memuat NPSN sumber, ID rombel Dapodik, nama, tingkat, dan semester ID. Rombel tanpa nama atau ID Dapodik tidak diekspor. Skrip tidak menghapus duplikat berdasarkan nama, karena nama sama belum tentu rombel yang sama.
++- NIK, alamat, nomor telepon, data orang tua, foto, dan token tidak diekspor.
++- **Tidak ada push/sinkronisasi otomatis ke VPS.** Operator memindahkan dua CSV secara manual ke `/app`. Tidak ada receiver publik untuk Dapodik.
++- Importer `/app` memvalidasi NPSN tenant, mewajibkan periode aktif tunggal, menampilkan pratinjau sebelum penerapan, memakai ID Dapodik untuk pencocokan, dan menerapkan perubahan dalam transaksi. Konflik NIS/NISN menghentikan impor alih-alih menggabungkan murid. Data yang tidak ada di CSV tidak dihapus.
++- Berkas unggahan sementara disimpan privat untuk kebutuhan pratinjau dan dibersihkan setelah penerapan, pembatalan, penggantian unggahan, atau saat pratinjau kedaluwarsa terdeteksi. Pratinjau berlaku 30 menit.
++
++## Cara menjalankan di PC operator
++
++1. Salin `raporpaud-dapodik-bridge.ps1` ke folder kerja lokal yang aman.
++2. Buka PowerShell di folder itu dan jalankan mode uji:
++
++   ```powershell
++   .\raporpaud-dapodik-bridge.ps1
++   ```
++
++3. Masukkan NPSN dan token Web Service saat diminta. Input token disembunyikan dan tidak disimpan ke file. Jangan menempelkan token/key ke chat.
++4. Jika tes `getSekolah` berhasil dan operator mengizinkan ekspor, jalankan:
++
++   ```powershell
++   .\raporpaud-dapodik-bridge.ps1 -Export
++   ```
++
++5. Periksa jumlah baris dan nama field yang tercetak. Tinjau CSV **secara lokal** sebelum mengunggah; jangan mengirimkannya ke chat. Pastikan kedua CSV berasal dari ekspor yang sama.
++6. Masuk sebagai admin sekolah ke `/app` → **Peserta Didik** → **Impor Dapodik (aman)**. Unggah CSV rombel dan murid, tinjau ringkasan serta konflik, lalu hanya terapkan bila NPSN dan pemetaan kelas benar. Pengguna staf sekolah tidak perlu membuka `/admin`.
++7. Hapus salinan CSV lokal setelah kebutuhan selesai sesuai kebijakan sekolah dan persetujuan operator.
++
++Jika PowerShell menampilkan prompt `>>`, tekan `Ctrl+C` untuk membatalkan input yang belum selesai lalu jalankan perintah satu baris.
++
++## Keamanan jaringan dan token
++
++- Token Web Service adalah rahasia; simpan hanya di PC operator. Jangan mengirim key ke VPS, GitHub, atau chat.
++- Jangan membuka port Dapodik/PostgreSQL ke internet, membuat port-forwarding, mengubah firewall, atau mengedit database/config Dapodik.
++- Gunakan satu entri Web Service khusus untuk integrasi ini; jangan gunakan key milik aplikasi lain.
++- Data Dapodik tetap di lingkungan operator sampai CSV diunggah manual, dan hanya boleh diproses dengan persetujuan operator/sekolah.
++
++## Uji yang masih wajib sebelum rilis ZIP
++
++- Uji skrip di Windows terhadap Web Service yang digunakan operator: tes `getSekolah`, jumlah peserta/rombel, dan kecocokan header serta NPSN di kedua CSV.
++- Uji fixture tanpa data pribadi dan seluruh tes Laravel impor: tenant/NPSN, ID Dapodik, konflik NIS/NISN, pemetaan rombel, serta rollback transaksi.
++- Setelah semua uji lulus, baru kemas ulang skrip dan panduan menjadi ZIP konektor versi 1.3. ZIP v1/v1.1/v1.2 bukan paket yang dipastikan sesuai dengan header terbaru.
+diff --git a/tools/dapodik/raporpaud-dapodik-bridge.ps1 b/tools/dapodik/raporpaud-dapodik-bridge.ps1
+new file mode 100644
+--- /dev/null
++++ b/tools/dapodik/raporpaud-dapodik-bridge.ps1
+@@ -0,0 +1,286 @@
++[CmdletBinding()]
++param(
++    [switch] $Export,
++    [string] $BaseUrl = 'http://localhost:5774',
++    [string] $OutputDirectory = (Join-Path $env:LOCALAPPDATA 'RaporPAUD\DapodikExport')
++)
++
++$ErrorActionPreference = 'Stop'
++
++function ConvertFrom-SecureInput {
++    param([Parameter(Mandatory = $true)][Security.SecureString] $SecureValue)
++
++    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecureValue)
++    try {
++        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
++    }
++    finally {
++        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
++    }
++}
++
++function Get-DapodikRows {
++    param(
++        [Parameter(Mandatory = $true)] $Response,
++        [Parameter(Mandatory = $true)][string] $Endpoint
++    )
++
++    if ($null -eq $Response) {
++        throw "Respons Web Service untuk $Endpoint kosong."
++    }
++
++    if ($Response -is [System.Array]) {
++        return $Response
++    }
++
++    $rowsProperty = $Response.PSObject.Properties['rows']
++    if ($null -ne $rowsProperty) {
++        return $rowsProperty.Value
++    }
++
++    $dataProperty = $Response.PSObject.Properties['data']
++    if ($null -ne $dataProperty) {
++        $nestedRows = $dataProperty.Value.PSObject.Properties['rows']
++        if ($null -ne $nestedRows) {
++            return $nestedRows.Value
++        }
++        if ($dataProperty.Value -is [System.Array]) {
++            return $dataProperty.Value
++        }
++    }
++
++    throw "Format respons Web Service $Endpoint tidak dikenali. Tidak ada isi respons yang ditampilkan atau disimpan."
++}
++
++function Invoke-DapodikGet {
++    param(
++        [Parameter(Mandatory = $true)][string] $Endpoint,
++        [Parameter(Mandatory = $true)][string] $Npsn,
++        [Parameter(Mandatory = $true)][hashtable] $Headers
++    )
++
++    $escapedNpsn = [Uri]::EscapeDataString($Npsn)
++    $uri = ($BaseUrl.TrimEnd('/') + '/WebService/' + $Endpoint + '?npsn=' + $escapedNpsn)
++
++    try {
++        return Invoke-RestMethod -Method Get -Uri $uri -Headers $Headers -TimeoutSec 45
++    }
++    catch {
++        throw "Gagal menghubungi Web Service Dapodik pada endpoint $Endpoint. Periksa Dapodik aktif, NPSN, token lokal, dan izin IP Web Service. Rincian respons tidak ditampilkan agar data tidak bocor."
++    }
++}
++
++function Get-FieldValue {
++    param(
++        [Parameter(Mandatory = $true)] $Row,
++        [Parameter(Mandatory = $true)][string[]] $Names
++    )
++
++    foreach ($name in $Names) {
++        $property = $Row.PSObject.Properties[$name]
++        if ($null -eq $property -or $null -eq $property.Value) {
++            continue
++        }
++
++        $value = $property.Value
++        if ($value -is [string] -or $value -is [ValueType]) {
++            $text = [string] $value
++            if (-not [string]::IsNullOrWhiteSpace($text)) {
++                return $text.Trim()
++            }
++            continue
++        }
++
++        foreach ($nestedName in @('nama', 'name', 'label')) {
++            $nestedProperty = $value.PSObject.Properties[$nestedName]
++            if ($null -ne $nestedProperty -and -not [string]::IsNullOrWhiteSpace([string] $nestedProperty.Value)) {
++                return ([string] $nestedProperty.Value).Trim()
++            }
++        }
++    }
++
++    return ''
++}
++
++function Convert-Gender {
++    param([string] $Value)
++
++    $normalized = if ($null -eq $Value) { '' } else { $Value.Trim().ToLowerInvariant() }
++    switch -Regex ($normalized) {
++        '^(l|laki-laki|laki laki|male)$' { return 'L' }
++        '^(p|perempuan|female)$' { return 'P' }
++        default { return '' }
++    }
++}
++
++function Convert-DateForCsv {
++    param([string] $Value)
++
++    if ([string]::IsNullOrWhiteSpace($Value)) {
++        return ''
++    }
++
++    $parsed = [DateTime]::MinValue
++    $culture = [Globalization.CultureInfo]::InvariantCulture
++    $styles = [Globalization.DateTimeStyles]::AssumeLocal
++    if ([DateTime]::TryParse($Value, $culture, $styles, [ref] $parsed)) {
++        return $parsed.ToString('yyyy-MM-dd', $culture)
++    }
++
++    return ''
++}
++
++function Get-SchemaNames {
++    param($Rows)
++
++    if ($Rows.Count -gt 0 -and $null -ne $Rows[0]) {
++        return @($Rows[0].PSObject.Properties.Name | Sort-Object -Unique)
++    }
++    return @()
++}
++
++Write-Host 'RaporPAUD - konektor lokal Web Service Dapodik' -ForegroundColor Cyan
++Write-Host 'Mode: uji koneksi saja. Data pribadi tidak akan ditampilkan atau dikirim ke VPS.'
++Write-Host "Alamat Dapodik: $BaseUrl"
++
++$npsn = (Read-Host 'NPSN sekolah (8 digit)').Trim()
++if ($npsn -notmatch '^\d{8}$') {
++    throw 'NPSN harus berupa 8 digit angka.'
++}
++
++$secureToken = Read-Host 'Token Web Service Dapodik (input tersembunyi)' -AsSecureString
++$token = ConvertFrom-SecureInput -SecureValue $secureToken
++$headers = @{
++    Authorization = 'Bearer ' + $token
++    Accept = 'application/json'
++}
++
++try {
++    $schoolResponse = Invoke-DapodikGet -Endpoint 'getSekolah' -Npsn $npsn -Headers $headers
++    $schoolRows = @(Get-DapodikRows -Response $schoolResponse -Endpoint 'getSekolah')
++    if ($schoolRows.Count -lt 1) {
++        throw 'Koneksi HTTP berhasil, tetapi Web Service tidak mengembalikan data sekolah. Periksa NPSN dan izin token.'
++    }
++
++    Write-Host "Tes Web Service berhasil. Baris data sekolah: $($schoolRows.Count)" -ForegroundColor Green
++    Write-Host ('Field sekolah yang tersedia: ' + ((Get-SchemaNames -Rows $schoolRows) -join ', '))
++
++    if (-not $Export) {
++        Write-Host ''
++        Write-Host 'Belum ada data murid/kelas yang diambil. Untuk membuat CSV lokal setelah pratinjau ini, jalankan ulang dengan parameter -Export.' -ForegroundColor Yellow
++        return
++    }
++
++    Write-Host ''
++    Write-Warning 'Mode ekspor mengambil data murid dan rombel ke memori PC ini, lalu hanya menulis kolom yang diizinkan ke CSV lokal. Tidak ada data yang dikirim ke internet/VPS.'
++    $consent = Read-Host 'Ketik EXPORT untuk menyetujui pembuatan CSV berisi data pribadi minimum di PC ini'
++    if ($consent -cne 'EXPORT') {
++        Write-Host 'Dibatalkan. Tidak ada file ekspor dibuat.' -ForegroundColor Yellow
++        return
++    }
++
++    $studentResponse = Invoke-DapodikGet -Endpoint 'getPesertaDidik' -Npsn $npsn -Headers $headers
++    $classResponse = Invoke-DapodikGet -Endpoint 'getRombonganBelajar' -Npsn $npsn -Headers $headers
++    $studentRows = @(Get-DapodikRows -Response $studentResponse -Endpoint 'getPesertaDidik')
++    $classRows = @(Get-DapodikRows -Response $classResponse -Endpoint 'getRombonganBelajar')
++
++    $studentsForCsv = @()
++    $skippedWithoutRequiredIdentity = 0
++    $rowsWithName = 0
++    $rowsWithDapodikId = 0
++    $rowsWithNipd = 0
++    $rowsWithNisn = 0
++    foreach ($row in $studentRows) {
++        $fullName = Get-FieldValue -Row $row -Names @('nama', 'nama_pd', 'nama_peserta_didik', 'namaPesertaDidik')
++        $nis = Get-FieldValue -Row $row -Names @('nis', 'nipd', 'nomor_induk', 'no_induk')
++        $nisn = Get-FieldValue -Row $row -Names @('nisn', 'nomor_induk_siswa_nasional')
++        $dapodikId = Get-FieldValue -Row $row -Names @('peserta_didik_id', 'pesertaDidikId')
++        if (-not [string]::IsNullOrWhiteSpace($fullName)) { $rowsWithName++ }
++        if (-not [string]::IsNullOrWhiteSpace($dapodikId)) { $rowsWithDapodikId++ }
++        if (-not [string]::IsNullOrWhiteSpace($nis)) { $rowsWithNipd++ }
++        if (-not [string]::IsNullOrWhiteSpace($nisn)) { $rowsWithNisn++ }
++
++        if ([string]::IsNullOrWhiteSpace($fullName) -or [string]::IsNullOrWhiteSpace($dapodikId)) {
++            # RaporPAUD hanya bisa mencocokkan murid secara aman memakai ID Dapodik.
++            $skippedWithoutRequiredIdentity++
++            continue
++        }
++
++        $birthDate = Get-FieldValue -Row $row -Names @('tanggal_lahir', 'tgl_lahir', 'tanggalLahir')
++        $className = Get-FieldValue -Row $row -Names @('nama_rombel', 'namaRombel', 'rombongan_belajar', 'nama_kelas', 'kelas')
++        $rombelId = Get-FieldValue -Row $row -Names @('rombongan_belajar_id', 'rombonganBelajarId')
++        $studentsForCsv += [pscustomobject]@{
++            'NPSN Dapodik' = $npsn
++            'ID Dapodik' = $dapodikId
++            'ID Rombel Dapodik' = $rombelId
++            'Nama Lengkap' = $fullName
++            'Nama Panggilan' = ''
++            'Jenis Kelamin (L/P)' = Convert-Gender -Value (Get-FieldValue -Row $row -Names @('jenis_kelamin', 'jk', 'gender'))
++            'NIS' = $nis
++            'NISN' = $nisn
++            'Tempat Lahir' = Get-FieldValue -Row $row -Names @('tempat_lahir', 'tempatLahir')
++            'Tanggal Lahir' = Convert-DateForCsv -Value $birthDate
++            'Kelompok Kelas' = $className
++        }
++    }
++
++    $classesForCsv = @()
++    $skippedClassesWithoutRequiredIdentity = 0
++    foreach ($row in $classRows) {
++        $name = Get-FieldValue -Row $row -Names @('nama', 'nama_rombel', 'namaRombel', 'nama_rombel_dapodik')
++        $classDapodikId = Get-FieldValue -Row $row -Names @('rombongan_belajar_id', 'rombonganBelajarId')
++        if ([string]::IsNullOrWhiteSpace($name) -or [string]::IsNullOrWhiteSpace($classDapodikId)) {
++            $skippedClassesWithoutRequiredIdentity++
++            continue
++        }
++        $classesForCsv += [pscustomobject]@{
++            'NPSN Dapodik' = $npsn
++            'ID Rombel Dapodik' = $classDapodikId
++            'Nama Kelompok Kelas' = $name
++            'Tingkat' = Get-FieldValue -Row $row -Names @('tingkat_pendidikan_id_str', 'tingkat', 'level', 'tingkat_pendidikan_id')
++            'Semester ID' = Get-FieldValue -Row $row -Names @('semester_id', 'semesterId')
++        }
++    }
++
++    Write-Host "Baris murid dari API: $($studentRows.Count)"
++    Write-Host "Baris dengan nama terbaca: $rowsWithName"
++    Write-Host "Baris dengan ID Dapodik: $rowsWithDapodikId"
++    Write-Host "Baris dengan NIPD/NIS: $rowsWithNipd"
++    Write-Host "Baris dengan NISN: $rowsWithNisn"
++    Write-Host "Murid diterima untuk pratinjau CSV: $($studentsForCsv.Count)"
++    Write-Host "Rombel diterima untuk CSV (nama dan ID Dapodik terbaca): $($classesForCsv.Count)"
++    Write-Host "Rombel dilewati (nama atau ID rombel Dapodik kosong): $skippedClassesWithoutRequiredIdentity"
++    Write-Host "Baris murid dilewati (nama atau ID Dapodik kosong): $skippedWithoutRequiredIdentity"
++    Write-Host ('Field murid yang tersedia: ' + ((Get-SchemaNames -Rows $studentRows) -join ', '))
++    Write-Host ('Field rombel yang tersedia: ' + ((Get-SchemaNames -Rows $classRows) -join ', '))
++
++    if ($studentsForCsv.Count -eq 0) {
++        throw 'Tidak ada baris murid dengan nama dan ID Dapodik terbaca. Tidak ada CSV dibuat; field API mungkin berbeda dari alias konektor ini.'
++    }
++
++    New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
++    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
++    $studentFile = Join-Path $OutputDirectory "dapodik-students-$stamp.csv"
++    $classFile = Join-Path $OutputDirectory "dapodik-class-groups-$stamp.csv"
++
++    $studentsForCsv | Export-Csv -LiteralPath $studentFile -NoTypeInformation -Encoding UTF8
++    if ($classesForCsv.Count -gt 0) {
++        # Jangan deduplikasi berdasarkan nama: dua rombel berbeda bisa memiliki nama sama.
++        $classesForCsv | Export-Csv -LiteralPath $classFile -NoTypeInformation -Encoding UTF8
++    }
++
++    Write-Host ''
++    Write-Host 'Ekspor lokal selesai:' -ForegroundColor Green
++    Write-Host "Murid: $studentFile"
++    if ($classesForCsv.Count -gt 0) {
++        Write-Host "Rombel: $classFile"
++    }
++    Write-Host 'CSV berisi NPSN sumber dan allowlist data minimum. Murid hanya diekspor jika nama dan ID Dapodik terbaca; rombel hanya jika nama dan ID rombel terbaca.'
++    Write-Host 'Jangan unggah CSV ke chat. Tinjau lokal, lalu impor melalui /app hanya setelah mapping kelas diperiksa.'
++}
++finally {
++    $headers = $null
++    $token = $null
++    $secureToken = $null
++    [GC]::Collect()
++}
