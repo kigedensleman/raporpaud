@@ -3,9 +3,9 @@
 namespace App\Filament\App\Resources\Academic\Students\Pages;
 
 use App\Filament\App\Resources\Academic\Students\StudentResource;
-use App\Filament\Imports\Academic\StudentImporter;
+use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
-use Filament\Actions\ImportAction;
+use Filament\Facades\Filament;
 use Filament\Resources\Pages\ListRecords;
 
 class ListStudents extends ListRecords
@@ -15,10 +15,12 @@ class ListStudents extends ListRecords
     protected function getHeaderActions(): array
     {
         return [
-            ImportAction::make()
-                ->importer(StudentImporter::class)
-                ->label('Import Data Siswa (CSV)')
-                ->color('info'),
+            Action::make('dapodikImport')
+                ->label('Impor Dapodik (aman)')
+                ->icon('heroicon-o-arrow-up-tray')
+                ->color('success')
+                ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin' && Filament::getTenant() !== null)
+                ->url(fn (): string => route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])),
             CreateAction::make()
                 ->label('Tambah Siswa'),
         ];
