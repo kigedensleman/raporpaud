@@ -12,7 +12,7 @@ class EnsureAuthenticatedMember
     {
         $member = $request->user();
         if (! $member) {
-            return redirect('/app/login');
+            return redirect()->route('member.login');
         }
 
         abort_unless($member->is_active && $member->role === 'tenant_admin', 403);

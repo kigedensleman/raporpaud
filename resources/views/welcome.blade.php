@@ -539,12 +539,16 @@
                 <a href="#faq">FAQ</a>
             </nav>
             @auth
+                @if (auth()->user()?->role === 'tenant_admin')
+                    <a href="{{ route('member.home') }}" class="btn btn-outline btn-sm">Area Member</a>
+                @endif
                 <form method="POST" action="{{ route('landing.logout') }}" class="nav-auth-form">
                     @csrf
                     <button type="submit" class="btn btn-primary btn-sm">Keluar</button>
                 </form>
             @else
-                <a href="{{ url('/app/login') }}" class="btn btn-primary btn-sm">Login Sekolah &rarr;</a>
+                <a href="{{ route('member.login') }}" class="btn btn-outline btn-sm">Masuk</a>
+                <a href="{{ route('member.register') }}" class="btn btn-primary btn-sm">Daftar Gratis</a>
             @endauth
         </div>
     </header>
@@ -561,12 +565,10 @@
                     <h1>{{ $landing['hero_title'] }}</h1>
                     <p class="hero-desc">{{ $landing['hero_description'] }}</p>
                     <div class="hero-actions">
-                        <a href="#demo" class="btn btn-primary">Coba Demo Gratis &rarr;</a>
-                        <a href="https://wa.me/{{ $landing['whatsapp_number'] }}?text=Halo%20Admin%2C%20saya%20tertarik%20mendaftarkan%20lembaga%20PAUD%20kami%20untuk%20uji%20coba%20Rapor%20Digital%20PAUD."
-                           target="_blank" rel="noopener noreferrer" class="btn btn-outline">
-                            Daftar Lembaga Baru
-                        </a>
+                        <a href="{{ route('member.register') }}" class="btn btn-primary">Buat Akun Member Gratis &rarr;</a>
+                        <a href="#demo" class="btn btn-outline">Coba Demo</a>
                     </div>
+                    <p class="hero-meta" style="margin-top:-10px">Akun gratis tidak otomatis mengaktifkan trial, langganan, atau layanan berbayar.</p>
                     <div class="hero-meta">
                         <span>
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
@@ -770,8 +772,8 @@
                         <p>Ya, struktur laporan disusun mengikuti 3 elemen Capaian Pembelajaran Fase Fondasi (Nilai Agama &amp; Budi Pekerti, Jati Diri, serta Dasar-dasar Literasi, Matematika, Sains, Teknologi, Rekayasa &amp; Seni).</p>
                     </details>
                     <details class="faq-item">
-                        <summary>Bagaimana cara mendaftarkan lembaga PAUD kami?</summary>
-                        <p>Klik tombol <strong>Daftar Lembaga Baru</strong> untuk terhubung dengan admin via WhatsApp. Akun sekolah dan pendampingan awal akan dibantu hingga siap digunakan bersama guru.</p>
+                        <summary>Bagaimana cara mulai menggunakan RaporPAUD?</summary>
+                        <p>Buat akun Member gratis, verifikasi satu kanal kontak, lalu daftarkan sekolah dengan NPSN yang sesuai. Pembuatan akun tidak otomatis mengaktifkan trial, langganan, atau akses produk; aktivasi sekolah dilakukan terpisah.</p>
                     </details>
                 </div>
             </div>
@@ -782,13 +784,11 @@
             <div class="container">
                 <div class="cta-banner">
                     <h2>Siap Menghemat Waktu Penyusunan Rapor Semester Ini?</h2>
-                    <p>Coba ruang demo sekarang atau hubungi admin untuk mendaftarkan KB, TK, RA, maupun SPS Anda.</p>
+                    <p>Buat akun Member gratis untuk mendaftarkan sekolah dan mengelola layanan yang tersedia.</p>
                     <div class="cta-actions">
-                        <a href="https://wa.me/{{ $landing['whatsapp_number'] }}?text=Halo%20Admin%2C%20saya%20tertarik%20mendaftarkan%20lembaga%20PAUD%20kami%20untuk%20uji%20coba%20Rapor%20Digital%20PAUD."
-                           target="_blank" rel="noopener noreferrer" class="btn btn-white">
-                            Daftar via WhatsApp &rarr;
-                        </a>
-                        <a href="{{ url('/app') }}" class="btn btn-ghost-white">Login Sekolah</a>
+                        <a href="{{ route('member.register') }}" class="btn btn-white">Buat Akun Member &rarr;</a>
+                        <a href="{{ route('member.login') }}" class="btn btn-ghost-white">Masuk Member</a>
+                        <a href="{{ url('/app/login') }}" class="btn btn-ghost-white">Login Operator / Guru</a>
                     </div>
                 </div>
             </div>

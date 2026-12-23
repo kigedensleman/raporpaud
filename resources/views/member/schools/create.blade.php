@@ -9,7 +9,11 @@
         * { box-sizing:border-box; }
         body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
         main { width:min(760px,100%); margin:0 auto; padding:24px 16px 56px; }
-        header { margin:8px 0 22px; }
+        header { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; margin:8px 0 22px; }
+        .header-link { flex-shrink:0; margin-top:8px; padding:8px 11px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); font-size:13px; font-weight:700; text-decoration:none; }
+        .header-link:hover { border-color:var(--green); color:var(--green); }
+        .logout-form { display:inline; }
+        @media(max-width:420px) { header { display:block; } .header-link { display:inline-block; margin:8px 6px 0 0; } }
         .eyebrow { color:var(--green); font-size:12px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
         h1 { margin:5px 0 4px; font-size:clamp(26px,7vw,36px); line-height:1.15; }
         h2 { margin:0 0 6px; font-size:20px; }
@@ -39,9 +43,20 @@
 <body>
 <main>
     <header>
-        <div class="eyebrow">Area Member</div>
-        <h1>Sekolah Saya</h1>
-        <p class="muted">Kelola sekolah yang terhubung dengan akun Member Anda.</p>
+        <div>
+            <div class="eyebrow">Area Member</div>
+            <h1>Sekolah Saya</h1>
+            <p class="muted">Kelola sekolah yang terhubung dengan akun Member Anda.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+            @if ($schools->contains(fn ($school) => $school->is_active))
+                <a href="{{ url('/app/login') }}" class="header-link">Aplikasi Sekolah</a>
+            @endif
+            <form method="post" action="{{ route('member.logout') }}" class="logout-form">
+                @csrf
+                <button type="submit" class="header-link">Keluar</button>
+            </form>
+        </div>
     </header>
 
     @if (session('status'))

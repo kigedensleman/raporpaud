@@ -7,6 +7,7 @@ use App\Http\Controllers\Academic\DapodikHelperDownloadController;
 use App\Http\Controllers\Academic\DapodikHelperUploadController;
 use App\Http\Controllers\Paud\ServePaudReportPhotoController;
 use App\Http\Controllers\Parent\ParentAccessController;
+use App\Http\Controllers\Member\MemberAuthController;
 use App\Http\Controllers\Member\MemberSchoolController;
 use App\Http\Middleware\EnsureAuthenticatedMember;
 use App\Models\User;
@@ -44,17 +45,26 @@ Route::get('/', function () {
     ]);
 })->name('home');
 
-Route::prefix('member')->name('member.')->middleware(EnsureAuthenticatedMember::class)->group(function (): void {
-    Route::get('/schools/create', [MemberSchoolController::class, 'create'])->name('schools.create');
-    Route::post('/verification/request', [MemberSchoolController::class, 'requestVerification'])
-        ->middleware('throttle:10,1')
-        ->name('verification.request');
-    Route::post('/verification/confirm', [MemberSchoolController::class, 'confirmVerification'])
-        ->middleware('throttle:10,15')
-        ->name('verification.confirm');
-    Route::post('/schools', [MemberSchoolController::class, 'store'])
-        ->middleware('throttle:10,1')
-        ->name('schools.store');
+Route::prefix('member')->name('member.')->group(function (): void {
+    Route::get('/register', [MemberAuthController::class, 'register'])->name('register');
+    Route::post('/register', [MemberAuthController::class, 'store'])->middleware('throttle:5,1')->name('register.store');
+    Route::get('/login', [MemberAuthController::class, 'login'])->name('login');
+    Route::post('/login', [MemberAuthController::class, 'authenticate'])->middleware('throttle:5,1')->name('login.store');
+    Route::post('/logout', [MemberAuthController::class, 'logout'])->middleware(EnsureAuthenticatedMember::class)->name('logout');
+
+    Route::middleware(EnsureAuthenticatedMember::class)->group(function (): void {
+        Route::get('/', fn () => redirect()->route('member.schools.create'))->name('home');
+        Route::get('/schools/create', [MemberSchoolController::class, 'create'])->name('schools.create');
+        Route::post('/verification/request', [MemberSchoolController::class, 'requestVerification'])
+            ->middleware('throttle:10,1')
+            ->name('verification.request');
+        Route::post('/verification/confirm', [MemberSchoolController::class, 'confirmVerification'])
+            ->middleware('throttle:10,15')
+            ->name('verification.confirm');
+        Route::post('/schools', [MemberSchoolController::class, 'store'])
+            ->middleware('throttle:10,1')
+            ->name('schools.store');
+    });
 });
 
 Route::prefix('orang-tua/{tenant:slug}')->name('parent.')->group(function (): void {

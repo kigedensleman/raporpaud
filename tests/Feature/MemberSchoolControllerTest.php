@@ -21,7 +21,7 @@ class MemberSchoolControllerTest extends TestCase
 
     public function test_guest_is_sent_to_existing_app_login_and_teacher_is_denied(): void
     {
-        $this->get(route('member.schools.create'))->assertRedirect('/app/login');
+        $this->get(route('member.schools.create'))->assertRedirect(route('member.login'));
 
         $teacher = $this->makeUser('route-teacher@example.test', 'teacher');
         $this->actingAs($teacher)
