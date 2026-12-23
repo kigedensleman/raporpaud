@@ -84,8 +84,7 @@ class DapodikCsvImportController extends Controller
     {
         $user = $request->user();
 
-        abort_unless($user && (int) $user->tenant_id === (int) $tenant->id, 404);
-        abort_unless($user->role === 'tenant_admin', 403);
+        abort_unless($user && app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant, ['tenant_admin']), 404);
         abort_unless($tenant->hasActiveSubscription(), 403);
         abort_unless(filled($tenant->npsn), 403, 'Isi NPSN lembaga terlebih dahulu.');
     }

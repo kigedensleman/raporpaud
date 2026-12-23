@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Paud;
 use App\Http\Controllers\Controller;
 use App\Models\Core\Tenant;
 use App\Models\Paud\PaudReport;
+use App\Services\TenantMembershipAuthorizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -16,12 +17,14 @@ class ServePaudReportPhotoController extends Controller
     {
         $user = $request->user();
         abort_unless($user, 403);
+        $authorizer = app(TenantMembershipAuthorizer::class);
 
-        $report->loadMissing('student.classGroup');
+        $report->loadMissing(['tenant', 'student.classGroup']);
+        $tenant = $report->tenant;
         $isSuperAdmin = $user->role === 'super_admin';
-        abort_unless($isSuperAdmin || (int) $user->tenant_id === (int) $report->tenant_id, 404);
+        abort_unless($isSuperAdmin || ($tenant && $authorizer->allows($user, $tenant)), 404);
 
-        if ($user->role === 'teacher') {
+        if (! $isSuperAdmin && $tenant && $authorizer->roleFor($user, $tenant) === 'teacher') {
             abort_unless((int) $report->student?->classGroup?->homeroom_teacher_id === (int) $user->id, 404);
         }
 

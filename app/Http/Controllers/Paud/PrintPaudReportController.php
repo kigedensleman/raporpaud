@@ -12,8 +12,21 @@ class PrintPaudReportController extends Controller
 {
     public function __invoke(PaudReport $report)
     {
-        if (Auth::user()->tenant_id !== $report->tenant_id && Auth::user()->role !== 'super_admin') {
-            abort(403, 'Anda tidak memiliki akses ke dokumen rapor ini.');
+        $user = Auth::user();
+        $report->loadMissing('tenant');
+        $tenant = $report->tenant;
+        $isSuperAdmin = $user?->role === 'super_admin';
+
+        abort_unless(
+            $user && ($isSuperAdmin || ($tenant && app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant))),
+            403,
+            'Anda tidak memiliki akses ke dokumen rapor ini.',
+        );
+
+        // Until product entitlements replace the legacy tenant-wide field, keep
+        // expired RaporPAUD tenants from printing through this standalone route.
+        if (! $isSuperAdmin) {
+            abort_unless($tenant->hasActiveSubscription(), 403, 'Masa aktif layanan lembaga Anda telah berakhir.');
         }
 
         $report->load(['tenant', 'academicPeriod', 'student.classGroup.homeroomTeacher', 'reviewedBy']);
