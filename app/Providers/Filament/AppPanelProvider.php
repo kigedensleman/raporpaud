@@ -55,6 +55,12 @@ class AppPanelProvider extends PanelProvider
             ->discoverResources(in: app_path('Filament/App/Resources'), for: 'App\\Filament\\App\\Resources')
             ->discoverPages(in: app_path('Filament/App/Pages'), for: 'App\\Filament\\App\\Pages')
             ->navigationItems([
+                NavigationItem::make('Sekolah Saya')
+                    ->icon('heroicon-o-building-office-2')
+                    ->group('Akun Member')
+                    ->sort(0)
+                    ->url(fn (): string => route('member.schools.create'))
+                    ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin'),
                 NavigationItem::make('Impor Dapodik')
                     ->icon('heroicon-o-arrow-up-tray')
                     ->group('Pengelolaan Data')
