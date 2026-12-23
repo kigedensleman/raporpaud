@@ -3,6 +3,7 @@
 namespace App\Filament\App\Resources\Academic\Students\Pages;
 
 use App\Filament\App\Resources\Academic\Students\StudentResource;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
 use Filament\Facades\Filament;
@@ -19,7 +20,7 @@ class ListStudents extends ListRecords
                 ->label('Impor Dapodik (aman)')
                 ->icon('heroicon-o-arrow-up-tray')
                 ->color('success')
-                ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin' && Filament::getTenant() !== null)
+                ->visible(fn (): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin'))
                 ->url(fn (): string => route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])),
             CreateAction::make()
                 ->label('Tambah Siswa'),

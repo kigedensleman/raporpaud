@@ -5,6 +5,7 @@ namespace App\Filament\App\Widgets;
 use App\Models\Academic\AcademicPeriod;
 use App\Models\Academic\Student;
 use App\Models\Paud\PaudReport;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Facades\Filament;
 use Filament\Widgets\StatsOverviewWidget as BaseWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
@@ -13,11 +14,17 @@ class SchoolStatsOverview extends BaseWidget
 {
     protected function getStats(): array
     {
-        $tenant = Filament::getTenant();
+        $tenantAccess = app(FilamentSelectedTenantAccess::class);
+        $tenant = $tenantAccess->tenant();
         $user = auth()->user();
+        $role = $tenantAccess->role();
+
+        if (! $tenant || ! $user || ! in_array($role, ['tenant_admin', 'teacher'], true)) {
+            return [];
+        }
 
         $studentQuery = Student::where('tenant_id', $tenant->id)->where('status', 'active');
-        if ($user->role === 'teacher') {
+        if ($role === 'teacher') {
             $studentQuery->whereHas('classGroup', fn ($q) => $q->where('homeroom_teacher_id', $user->id));
         }
         $studentCount = $studentQuery->count();
@@ -29,7 +36,7 @@ class SchoolStatsOverview extends BaseWidget
             $reportQuery = PaudReport::where('tenant_id', $tenant->id)
                 ->where('academic_period_id', $activePeriod->id);
 
-            if ($user->role === 'teacher') {
+            if ($role === 'teacher') {
                 $reportQuery->whereHas('student.classGroup', fn ($q) => $q->where('homeroom_teacher_id', $user->id));
             }
 
@@ -43,7 +50,7 @@ class SchoolStatsOverview extends BaseWidget
 
         return [
             Stat::make('Peserta Didik Aktif', $studentCount . ' Anak')
-                ->description($user->role === 'teacher' ? 'Murid di kelas Anda' : 'Total seluruh kelas')
+                ->description($role === 'teacher' ? 'Murid di kelas Anda' : 'Total seluruh kelas')
                 ->color('info'),
             Stat::make('Progres Rapor Final', "{$publishedReports} / {$studentCount} Selesai")
                 ->description($activePeriod

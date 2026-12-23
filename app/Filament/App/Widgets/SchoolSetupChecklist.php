@@ -12,6 +12,7 @@ use App\Models\Academic\ClassGroup;
 use App\Models\Academic\Student;
 use App\Models\Paud\PaudReport;
 use App\Models\User;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Facades\Filament;
 use Filament\Widgets\Widget;
 
@@ -25,8 +26,7 @@ class SchoolSetupChecklist extends Widget
 
     public static function canView(): bool
     {
-        return auth()->user()?->role === 'tenant_admin'
-            && Filament::getTenant() !== null;
+        return app(FilamentSelectedTenantAccess::class)->allows('tenant_admin');
     }
 
     protected function getViewData(): array

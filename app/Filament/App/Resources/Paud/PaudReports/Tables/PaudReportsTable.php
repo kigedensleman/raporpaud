@@ -3,6 +3,7 @@
 namespace App\Filament\App\Resources\Paud\PaudReports\Tables;
 
 use App\Models\Paud\PaudReport;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use Filament\Support\Icons\Heroicon;
@@ -54,8 +55,9 @@ class PaudReportsTable
                     ]),
             ])
             ->recordActions([
-                EditAction::make()->visible(fn (PaudReport $record): bool => auth()->user()?->role === 'tenant_admin'
-                    || in_array($record->status, ['draft', 'changes_requested'], true)),
+                EditAction::make()->visible(fn (PaudReport $record): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')
+                    || (app(FilamentSelectedTenantAccess::class)->allows('teacher')
+                        && in_array($record->status, ['draft', 'changes_requested'], true))),
                 Action::make('print_pdf')
                     ->label('Cetak PDF')
                     ->icon(Heroicon::OutlinedPrinter)

@@ -7,6 +7,7 @@ use App\Filament\App\Resources\Teachers\Pages\EditTeacher;
 use App\Filament\App\Resources\Teachers\Pages\ListTeachers;
 use App\Filament\App\Resources\Teachers\Schemas\TeacherForm;
 use App\Filament\App\Resources\Teachers\Tables\TeachersTable;
+use App\Services\FilamentSelectedTenantAccess;
 use App\Models\User;
 use BackedEnum;
 use Filament\Resources\Resource;
@@ -29,7 +30,7 @@ class TeacherResource extends Resource
 
     public static function canViewAny(): bool
     {
-        return auth()->user()?->role === 'tenant_admin';
+        return app(FilamentSelectedTenantAccess::class)->allows('tenant_admin');
     }
 
     public static function getEloquentQuery(): Builder

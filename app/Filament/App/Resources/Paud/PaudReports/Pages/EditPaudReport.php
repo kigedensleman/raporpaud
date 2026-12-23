@@ -5,6 +5,7 @@ namespace App\Filament\App\Resources\Paud\PaudReports\Pages;
 use App\Filament\App\Resources\Paud\PaudReports\PaudReportResource;
 use App\Filament\App\Resources\Paud\PaudReports\Pages\Concerns\GuardsPaudReportDuplicates;
 use App\Models\Paud\PaudReport;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
 use Filament\Facades\Filament;
@@ -40,8 +41,9 @@ class EditPaudReport extends EditRecord
     {
         $record = $this->getRecord();
         $user = auth()->user();
-        $isTeacher = $user?->role === 'teacher';
-        $isTenantAdmin = $user?->role === 'tenant_admin';
+        $tenantAccess = app(FilamentSelectedTenantAccess::class);
+        $isTeacher = $user && $tenantAccess->role() === 'teacher';
+        $isTenantAdmin = $user && $tenantAccess->role() === 'tenant_admin';
         $actions = [];
 
         if ($isTeacher && in_array($record->status, ['draft', 'changes_requested'], true)) {
@@ -53,7 +55,7 @@ class EditPaudReport extends EditRecord
                 ->modalHeading('Kirim rapor ke kepala sekolah?')
                 ->modalDescription('Setelah dikirim, rapor terkunci sampai kepala sekolah menyetujui atau meminta revisi.')
                 ->action(function (): void {
-                    abort_unless(auth()->user()?->role === 'teacher', 403);
+                    abort_unless(app(FilamentSelectedTenantAccess::class)->allows('teacher'), 403);
 
                     $record = $this->getRecord();
                     abort_unless(in_array($record->status, ['draft', 'changes_requested'], true), 403);
@@ -103,7 +105,7 @@ class EditPaudReport extends EditRecord
                         ->rows(4),
                 ])
                 ->action(function (array $data): void {
-                    abort_unless(auth()->user()?->role === 'tenant_admin', 403);
+                    abort_unless(app(FilamentSelectedTenantAccess::class)->allows('tenant_admin'), 403);
                     $record = $this->getRecord();
                     abort_unless($record->status === 'submitted', 403);
 
@@ -130,7 +132,7 @@ class EditPaudReport extends EditRecord
                 ->modalHeading('Finalkan rapor ini?')
                 ->modalDescription('Rapor akan dikunci dan siap dicetak. Kepala sekolah dapat membukanya kembali jika koreksi diperlukan.')
                 ->action(function (): void {
-                    abort_unless(auth()->user()?->role === 'tenant_admin', 403);
+                    abort_unless(app(FilamentSelectedTenantAccess::class)->allows('tenant_admin'), 403);
                     $record = $this->getRecord();
                     abort_unless($record->status === 'submitted', 403);
 
@@ -171,7 +173,7 @@ class EditPaudReport extends EditRecord
                 ->modalHeading('Buka kembali rapor final?')
                 ->modalDescription('Rapor akan berubah menjadi Perlu Revisi dan guru dapat menyuntingnya kembali.')
                 ->action(function (): void {
-                    abort_unless(auth()->user()?->role === 'tenant_admin', 403);
+                    abort_unless(app(FilamentSelectedTenantAccess::class)->allows('tenant_admin'), 403);
                     $record = $this->getRecord();
                     abort_unless($record->status === 'published', 403);
 

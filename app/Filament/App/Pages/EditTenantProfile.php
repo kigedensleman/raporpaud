@@ -9,13 +9,17 @@ use Filament\Forms\Components\Toggle;
 use Filament\Pages\Tenancy\EditTenantProfile as BaseEditTenantProfile;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use App\Services\FilamentSelectedTenantAccess;
 use Illuminate\Database\Eloquent\Model;
 
 class EditTenantProfile extends BaseEditTenantProfile
 {
     public static function canView(Model $tenant): bool
     {
-        return auth()->user()?->role === 'tenant_admin';
+        $user = auth()->user();
+
+        return $user instanceof \App\Models\User
+            && app(FilamentSelectedTenantAccess::class)->allowsFor($user, $tenant instanceof \App\Models\Core\Tenant ? $tenant : null, 'tenant_admin');
     }
 
     public static function getLabel(): string
