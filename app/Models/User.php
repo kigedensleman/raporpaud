@@ -35,6 +35,8 @@ class User extends Authenticatable implements FilamentUser, HasTenants
     {
         return [
             'email_verified_at' => 'datetime',
+            'whatsapp_verified_at' => 'datetime',
+            'member_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
         ];
