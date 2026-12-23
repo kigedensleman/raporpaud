@@ -195,7 +195,7 @@ class EditPaudReport extends EditRecord
 
         $actions[] = DeleteAction::make()
             ->visible(fn (): bool => $isTenantAdmin
-                && auth()->user()?->tenant?->isDemoTenant() !== true
+                && app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()
                 && in_array($record->status, ['draft', 'changes_requested'], true));
 
         return $actions;

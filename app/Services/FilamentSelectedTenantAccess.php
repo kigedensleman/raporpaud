@@ -15,6 +15,13 @@ class FilamentSelectedTenantAccess
         return $tenant instanceof Tenant ? $tenant : null;
     }
 
+    public function isSelectedTenantNonDemo(): bool
+    {
+        $tenant = $this->tenant();
+
+        return $tenant !== null && ! $tenant->isDemoTenant();
+    }
+
     public function role(): ?string
     {
         $user = auth()->user();

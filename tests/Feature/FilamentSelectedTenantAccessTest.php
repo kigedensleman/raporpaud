@@ -43,6 +43,22 @@ class FilamentSelectedTenantAccessTest extends TestCase
         $this->assertFalse($access->allows('tenant_admin'));
     }
 
+    public function test_demo_selected_tenant_disables_tenant_delete_guard(): void
+    {
+        $tenant = $this->makeTenant(Tenant::DEMO_TENANT_SLUG);
+        Filament::shouldReceive('getTenant')->andReturn($tenant);
+
+        $this->assertFalse(app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo());
+    }
+
+    public function test_regular_selected_tenant_allows_non_demo_delete_guard(): void
+    {
+        $tenant = $this->makeTenant('regular-school');
+        Filament::shouldReceive('getTenant')->andReturn($tenant);
+
+        $this->assertTrue(app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo());
+    }
+
     public function test_access_fails_closed_without_a_selected_tenant(): void
     {
         $this->actingAs(User::factory()->create(['is_active' => true]));
@@ -52,5 +68,15 @@ class FilamentSelectedTenantAccessTest extends TestCase
 
         $this->assertNull($access->role());
         $this->assertFalse($access->allows('tenant_admin', 'teacher'));
+        $this->assertFalse($access->isSelectedTenantNonDemo());
+    }
+
+    private function makeTenant(string $slug): Tenant
+    {
+        return Tenant::query()->create([
+            'name' => 'Demo Guard School',
+            'slug' => $slug,
+            'institution_type' => 'paud',
+        ]);
     }
 }

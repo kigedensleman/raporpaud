@@ -3,6 +3,7 @@
 namespace App\Filament\App\Resources\Academic\Students\Pages;
 
 use App\Filament\App\Resources\Academic\Students\StudentResource;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\DeleteAction;
 use Filament\Resources\Pages\EditRecord;
 
@@ -13,7 +14,7 @@ class EditStudent extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
-            DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+            DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()),
         ];
     }
 }

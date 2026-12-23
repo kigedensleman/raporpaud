@@ -2,6 +2,7 @@
 
 namespace App\Filament\App\Resources\Academic\Students\Tables;
 
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
 use App\Filament\App\Resources\Academic\Students\StudentResource;
@@ -30,7 +31,7 @@ class StudentsTable
         ->label('Portofolio')
         ->color('info')
         ->url(fn (Student $record): string => StudentResource::getUrl('portfolio', ['record' => $record])),
-    DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+    DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()),
             ]);
     }
 }

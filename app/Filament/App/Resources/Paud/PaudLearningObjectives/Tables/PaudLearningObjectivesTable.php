@@ -2,6 +2,7 @@
 
 namespace App\Filament\App\Resources\Paud\PaudLearningObjectives\Tables;
 
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
@@ -50,11 +51,11 @@ class PaudLearningObjectivesTable
             ])
             ->recordActions([
                 EditAction::make(),
-                DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+                DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+                    DeleteBulkAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()),
                 ]),
             ]);
     }

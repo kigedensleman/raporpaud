@@ -2,6 +2,7 @@
 
 namespace App\Filament\App\Resources\Academic\AcademicPeriods\Tables;
 
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Tables\Columns\IconColumn;
@@ -21,7 +22,7 @@ class AcademicPeriodsTable
             ])
             ->recordActions([
                 EditAction::make(),
-                 DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+                 DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()),
             ]);
     }
 }
