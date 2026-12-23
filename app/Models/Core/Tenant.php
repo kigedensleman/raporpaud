@@ -5,6 +5,7 @@ namespace App\Models\Core;
 use App\Models\Academic\AcademicPeriod;
 use App\Models\Academic\ClassGroup;
 use App\Models\Academic\Student;
+use App\Models\Catalog\TenantProductSubscription;
 use App\Models\Paud\PaudReport;
 use App\Models\User;
 use App\Models\Concerns\PreventsDemoTenantDeletion;
@@ -34,6 +35,11 @@ protected $casts = [
     public function users(): HasMany
     {
         return $this->hasMany(User::class);
+    }
+
+    public function productSubscriptions(): HasMany
+    {
+        return $this->hasMany(TenantProductSubscription::class);
     }
 
     public function academicPeriods(): HasMany
