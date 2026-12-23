@@ -7,10 +7,13 @@ use App\Http\Controllers\Academic\DapodikHelperDownloadController;
 use App\Http\Controllers\Academic\DapodikHelperUploadController;
 use App\Http\Controllers\Paud\ServePaudReportPhotoController;
 use App\Http\Controllers\Parent\ParentAccessController;
+use App\Http\Controllers\Admin\ServiceActivationRequestController;
 use App\Http\Controllers\Member\MemberAuthController;
 use App\Http\Controllers\Member\MemberGoogleAuthController;
 use App\Http\Controllers\Member\MemberSchoolController;
+use App\Http\Controllers\Member\MemberServiceRequestController;
 use App\Http\Middleware\EnsureAuthenticatedMember;
+use App\Http\Middleware\EnsureAuthenticatedSuperAdmin;
 use App\Models\User;
 use App\Models\Core\SystemSetting;
 use App\Models\Core\Tenant;
@@ -62,6 +65,10 @@ Route::prefix('member')->name('member.')->group(function (): void {
     Route::middleware(EnsureAuthenticatedMember::class)->group(function (): void {
         Route::get('/', fn () => redirect()->route('member.schools.create'))->name('home');
         Route::get('/schools/create', [MemberSchoolController::class, 'create'])->name('schools.create');
+        Route::get('/services', [MemberServiceRequestController::class, 'index'])->name('services.index');
+        Route::post('/service-requests', [MemberServiceRequestController::class, 'store'])
+            ->middleware('throttle:10,1')
+            ->name('service-requests.store');
         Route::post('/verification/request', [MemberSchoolController::class, 'requestVerification'])
             ->middleware('throttle:10,1')
             ->name('verification.request');
@@ -73,6 +80,10 @@ Route::prefix('member')->name('member.')->group(function (): void {
             ->name('schools.store');
     });
 });
+
+Route::get('/operator/service-requests', [ServiceActivationRequestController::class, 'index'])
+    ->middleware(EnsureAuthenticatedSuperAdmin::class)
+    ->name('operator.service-requests.index');
 
 Route::prefix('orang-tua/{tenant:slug}')->name('parent.')->group(function (): void {
     Route::get('/', [ParentAccessController::class, 'login'])->name('login');

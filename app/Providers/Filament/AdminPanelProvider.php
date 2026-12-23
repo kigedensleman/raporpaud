@@ -7,6 +7,7 @@ use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
+use Filament\Navigation\NavigationItem;
 use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
@@ -42,6 +43,14 @@ class AdminPanelProvider extends PanelProvider
             ])
             ->colors([
                 'primary' => Color::Amber,
+            ])
+            ->navigationItems([
+                NavigationItem::make('Permintaan Layanan')
+                    ->icon('heroicon-o-inbox')
+                    ->group('Membership')
+                    ->sort(10)
+                    ->url(fn (): string => route('operator.service-requests.index'))
+                    ->visible(fn (): bool => auth()->user()?->role === 'super_admin'),
             ])
  ->renderHook(
     PanelsRenderHook::BODY_END,

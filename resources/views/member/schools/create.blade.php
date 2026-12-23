@@ -49,6 +49,9 @@
             <p class="muted">Kelola sekolah yang terhubung dengan akun Member Anda.</p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+            @if ($member->member_verified_at)
+                <a href="{{ route('member.services.index') }}" class="header-link">Layanan</a>
+            @endif
             @if ($schools->contains(fn ($school) => $school->is_active))
                 <a href="{{ url('/app/login') }}" class="header-link">Aplikasi Sekolah</a>
             @endif
