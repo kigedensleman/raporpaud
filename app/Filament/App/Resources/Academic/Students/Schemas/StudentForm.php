@@ -89,7 +89,8 @@ class StudentForm
                             ])
                             ->default('active')
                             ->required(),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
 
                 Section::make('Keterangan Orang Tua / Wali & Alamat')
                     ->schema([
@@ -103,7 +104,8 @@ class StudentForm
                         TextInput::make('address_district')->label('Kecamatan'),
                         TextInput::make('address_regency')->label('Kabupaten / Kota'),
                         TextInput::make('address_province')->label('Provinsi'),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
             ]);
     }
 }

@@ -23,6 +23,7 @@ class ListPaudReports extends ListRecords
     {
         return [
             Action::make('batch_create_reports')
+                ->visible(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant())
                 ->label('Siapkan Rapor Sekelas')
                 ->color('info')
                 ->modalHeading('Buat Draf Rapor Otomatis untuk Satu Kelas')
@@ -56,6 +57,7 @@ class ListPaudReports extends ListRecords
                 ])
                 ->action(function (array $data) {
                     $tenant = app(FilamentSelectedTenantAccess::class)->tenant();
+                    app(\App\Services\TenantProductAccess::class)->abortUnlessCanEdit($tenant);
                     abort_unless($tenant && app(FilamentSelectedTenantAccess::class)->allows('tenant_admin', 'teacher'), 403);
 
                     $tenantId = (int) $tenant->id;

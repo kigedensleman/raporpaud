@@ -2,6 +2,8 @@
 
 namespace App\Filament\App\Resources\Paud\PaudLearningObjectives;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages\CreatePaudLearningObjective;
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages\EditPaudLearningObjective;
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages\ListPaudLearningObjectives;
@@ -17,6 +19,8 @@ use Filament\Tables\Table;
 
 class PaudLearningObjectiveResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = PaudLearningObjective::class;
     protected static ?string $tenantOwnershipRelationshipName = 'tenant';
 

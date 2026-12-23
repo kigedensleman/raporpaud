@@ -5,6 +5,7 @@ namespace App\Filament\App\Resources\Academic\AcademicPeriods\Tables;
 use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
@@ -21,8 +22,14 @@ class AcademicPeriodsTable
                 IconColumn::make('is_active')->label('Aktif')->boolean(),
             ])
             ->recordActions([
-                EditAction::make(),
-                 DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo()),
+                ViewAction::make()
+                    ->label('Lihat')
+                    ->visible(fn (): bool => ! app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
+                EditAction::make()
+                    ->label('Ubah')
+                    ->visible(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant())
+                    ->authorize(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
+                 DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo() && app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
             ]);
     }
 }

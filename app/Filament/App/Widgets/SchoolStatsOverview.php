@@ -44,9 +44,17 @@ class SchoolStatsOverview extends BaseWidget
             $submittedReports = (clone $reportQuery)->where('status', 'submitted')->count();
         }
 
-        $subStatus = $tenant->subscription_ends_at
-            ? 'Aktif s.d. ' . $tenant->subscription_ends_at->locale('id')->translatedFormat('d M Y')
-            : 'Akses Tanpa Batas (Demo)';
+        $entitlement = app(\App\Services\TenantProductAccess::class)->resolve($tenant);
+        $statusLabel = match ($entitlement['level']) {
+            \App\Services\TenantProductEntitlementResolver::LEVEL_FULL => 'Aktif',
+            \App\Services\TenantProductEntitlementResolver::LEVEL_READ_ONLY => 'Hanya Baca',
+            default => 'Tidak Aktif',
+        };
+        $subStatus = $entitlement['source'] === \App\Services\TenantProductEntitlementResolver::SOURCE_LEGACY_RAPORPAUD
+            ? ($tenant->subscription_ends_at
+                ? 'Masa layanan s.d. ' . $tenant->subscription_ends_at->locale('id')->translatedFormat('d M Y')
+                : 'Akses tanpa batas waktu')
+            : 'Status langganan RaporPAUD';
 
         return [
             Stat::make('Peserta Didik Aktif', $studentCount . ' Anak')
@@ -57,9 +65,9 @@ class SchoolStatsOverview extends BaseWidget
                     ? "{$activePeriod->academic_year} - {$activePeriod->name} · {$submittedReports} menunggu tinjauan"
                     : 'Belum ada periode aktif')
                 ->color($publishedReports >= $studentCount && $studentCount > 0 ? 'success' : 'warning'),
-            Stat::make('Status Layanan', $tenant->hasActiveSubscription() ? 'Aktif' : 'Berakhir')
+            Stat::make('Status Layanan', $statusLabel)
                 ->description($subStatus)
-                ->color('success'),
+                ->color($entitlement['level'] === \App\Services\TenantProductEntitlementResolver::LEVEL_FULL ? 'success' : 'warning'),
         ];
     }
 }

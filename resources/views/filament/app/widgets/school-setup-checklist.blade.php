@@ -24,9 +24,13 @@
                         <strong>{{ $step['title'] }}</strong>
                         <span>{{ $step['description'] }}</span>
                     </div>
-                    <a href="{{ $step['url'] }}" class="paud-setup-link">
-                        {{ $step['done'] ? 'Lihat' : 'Mulai' }} <span aria-hidden="true">→</span>
-                    </a>
+                    @if ($canEdit)
+                        <a href="{{ $step['url'] }}" class="paud-setup-link">
+                            {{ $step['done'] ? 'Lihat' : 'Mulai' }} <span aria-hidden="true">→</span>
+                        </a>
+                    @else
+                        <span class="paud-setup-link" aria-disabled="true">Hanya lihat</span>
+                    @endif
                 </li>
             @endforeach
         </ol>

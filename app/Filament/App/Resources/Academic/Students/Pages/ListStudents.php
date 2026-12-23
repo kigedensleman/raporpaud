@@ -20,7 +20,8 @@ class ListStudents extends ListRecords
                 ->label('Impor Dapodik (aman)')
                 ->icon('heroicon-o-arrow-up-tray')
                 ->color('success')
-                ->visible(fn (): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin'))
+                ->visible(fn (): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')
+                    && app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant())
                 ->url(fn (): string => route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])),
             CreateAction::make()
                 ->label('Tambah Siswa'),

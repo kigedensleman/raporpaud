@@ -2,6 +2,8 @@
 
 namespace App\Filament\App\Resources\Academic\Students;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Academic\Students\Pages\CreateStudent;
 use App\Filament\App\Resources\Academic\Students\Pages\EditStudent;
 use App\Filament\App\Resources\Academic\Students\Pages\ListStudents;
@@ -19,6 +21,8 @@ use Filament\Tables\Table;
 
 class StudentResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = Student::class;
     protected static ?string $tenantOwnershipRelationshipName = 'tenant';
     protected static ?string $recordTitleAttribute = 'full_name';

@@ -2,6 +2,8 @@
 
 namespace App\Filament\App\Resources\Teachers;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Teachers\Pages\CreateTeacher;
 use App\Filament\App\Resources\Teachers\Pages\EditTeacher;
 use App\Filament\App\Resources\Teachers\Pages\ListTeachers;
@@ -18,6 +20,8 @@ use Illuminate\Database\Eloquent\Builder;
 
 class TeacherResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = User::class;
     protected static ?string $tenantOwnershipRelationshipName = 'tenant';
 

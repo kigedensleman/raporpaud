@@ -40,7 +40,8 @@ class TeacherForm
                         Toggle::make('is_active')
                             ->label('Status Akun Aktif')
                             ->default(true),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
             ]);
     }
 }

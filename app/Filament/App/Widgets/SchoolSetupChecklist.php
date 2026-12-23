@@ -37,6 +37,8 @@ class SchoolSetupChecklist extends Widget
             return ['steps' => [], 'completedCount' => 0, 'progress' => 0];
         }
 
+        $canEdit = app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant();
+
         $steps = [
             [
                 'title' => 'Buat periode ajaran',
@@ -76,6 +78,7 @@ class SchoolSetupChecklist extends Widget
             'steps' => $steps,
             'completedCount' => $completedCount,
             'progress' => (int) round(($completedCount / count($steps)) * 100),
+            'canEdit' => $canEdit,
         ];
     }
 }

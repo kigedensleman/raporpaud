@@ -63,7 +63,8 @@ class AppPanelProvider extends PanelProvider
                         ? route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])
                         : '#')
                     ->isActiveWhen(fn (): bool => request()->routeIs('app.dapodik-import'))
-                    ->visible(fn (): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')),
+                    ->visible(fn (): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')
+                        && app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
             ])
             ->pages([
                 Dashboard::class,

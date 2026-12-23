@@ -13,8 +13,8 @@ class CheckTenantSubscription
     {
         $tenant = Filament::getTenant();
 
-        if ($tenant && ! $tenant->hasActiveSubscription()) {
-            abort(403, 'Masa aktif layanan lembaga Anda telah berakhir. Silakan hubungi pengelola aplikasi untuk perpanjangan.');
+        if ($tenant) {
+            app(\App\Services\TenantProductAccess::class)->abortUnlessCanView($tenant);
         }
 
         return $next($request);

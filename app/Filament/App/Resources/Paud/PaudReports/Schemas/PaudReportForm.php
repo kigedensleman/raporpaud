@@ -6,6 +6,7 @@ use App\Models\Academic\Student;
 use App\Models\Paud\PaudLearningObjective;
 use App\Services\PaudLearningGoalSummaryBuilder;
 use App\Services\PaudNarrativeGeneratorService;
+use App\Services\TenantProductAccess;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\FileUpload;
@@ -94,6 +95,7 @@ class PaudReportForm
                         ->visible(fn (Get $get): bool => filled($get('review_note')))
                         ->columnSpanFull(),
                 ])
+                ->disabled(fn (): bool => app(TenantProductAccess::class)->isSelectedTenantReadOnly())
                 ->columns(['default' => 1, 'md' => 3]),
         ];
 
@@ -221,6 +223,7 @@ class PaudReportForm
         $evidenceField = "generator_state.{$aspectKey}.evidence";
 
         $runGenerator = function (Get $get, Set $set, bool $useAi) use ($objectives, $aspectKey, $evidenceField, $narrativeField, $aspectLabel, $showAtpChecklist) {
+            app(TenantProductAccess::class)->abortUnlessCanEdit(Filament::getTenant());
             $studentId = $get('student_id');
             if (! $studentId) {
                 Notification::make()
@@ -321,10 +324,12 @@ class PaudReportForm
                         Action::make("generate_ai_{$aspectKey}")
                             ->label('Buat narasi dengan AI')
                             ->color('success')
+                            ->visible(fn (): bool => app(TenantProductAccess::class)->canEditSelectedTenant())
                             ->action(fn (Get $get, Set $set) => $runGenerator($get, $set, true)),
                         Action::make("generate_tpl_{$aspectKey}")
                             ->label('Buat narasi cepat')
                             ->color('gray')
+                            ->visible(fn (): bool => app(TenantProductAccess::class)->canEditSelectedTenant())
                             ->action(fn (Get $get, Set $set) => $runGenerator($get, $set, false)),
                     ])
                     ->columnSpanFull(),
@@ -343,6 +348,7 @@ class PaudReportForm
 
         return Tab::make($tabTitle)
             ->schema($components)
+            ->disabled(fn (): bool => app(TenantProductAccess::class)->isSelectedTenantReadOnly())
             ->columns(1);
     }
 }

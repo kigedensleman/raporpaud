@@ -18,7 +18,7 @@ class DapodikHelperDownloadController extends Controller
     {
         $user = $request->user();
         abort_unless($user && app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant, ['tenant_admin']), 404);
-        abort_unless($tenant->hasActiveSubscription(), 403);
+        app(\App\Services\TenantProductAccess::class)->abortUnlessCanDownload($tenant);
         abort_unless(class_exists(ZipArchive::class), 503, 'Fitur unduh helper memerlukan PHP ZipArchive.');
 
         $configuredUrl = (string) config('app.url');

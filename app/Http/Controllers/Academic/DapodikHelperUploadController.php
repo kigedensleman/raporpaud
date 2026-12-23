@@ -57,6 +57,7 @@ class DapodikHelperUploadController extends Controller
 
                 $tenant = $session->tenant;
                 abort_unless($tenant && hash_equals((string) $tenant->npsn, (string) $session->npsn), 409, 'NPSN sesi tidak lagi cocok dengan tenant.');
+                app(\App\Services\TenantProductAccess::class)->abortUnlessCanEdit($tenant);
 
                 $directory = 'dapodik-imports/' . $session->tenant_id . '/' . $session->id;
                 $fileDefinitions = [

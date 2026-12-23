@@ -13,7 +13,7 @@ class DapodikHelperInstallerDownloadController extends Controller
     {
         $user = $request->user();
         abort_unless($user && app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant, ['tenant_admin']), 404);
-        abort_unless($tenant->hasActiveSubscription(), 403);
+        app(\App\Services\TenantProductAccess::class)->abortUnlessCanDownload($tenant);
 
         // Keep the installer outside the public web root. The local disk points
         // to storage/app/private in this application.

@@ -6,6 +6,7 @@ use App\Models\Paud\PaudReport;
 use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
@@ -55,10 +56,18 @@ class PaudReportsTable
                     ]),
             ])
             ->recordActions([
-                EditAction::make()->visible(fn (PaudReport $record): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')
-                    || (app(FilamentSelectedTenantAccess::class)->allows('teacher')
-                        && in_array($record->status, ['draft', 'changes_requested'], true))),
+                ViewAction::make()
+                    ->label('Lihat')
+                    ->visible(fn (): bool => ! app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
+                EditAction::make()
+                    ->label('Ubah')
+                    ->visible(fn (PaudReport $record): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()
+                        && (app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')
+                            || (app(FilamentSelectedTenantAccess::class)->allows('teacher')
+                                && in_array($record->status, ['draft', 'changes_requested'], true))))
+                    ->authorize(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
                 Action::make('print_pdf')
+                    ->visible(fn (PaudReport $record): bool => app(\App\Services\TenantProductAccess::class)->canPrint($record->tenant))
                     ->label('Cetak PDF')
                     ->icon(Heroicon::OutlinedPrinter)
                     ->color('info')

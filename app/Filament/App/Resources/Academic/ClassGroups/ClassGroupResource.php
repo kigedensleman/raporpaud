@@ -2,6 +2,8 @@
 
 namespace App\Filament\App\Resources\Academic\ClassGroups;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Academic\ClassGroups\Pages\CreateClassGroup;
 use App\Filament\App\Resources\Academic\ClassGroups\Pages\EditClassGroup;
 use App\Filament\App\Resources\Academic\ClassGroups\Pages\ListClassGroups;
@@ -18,6 +20,8 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ClassGroupResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = ClassGroup::class;
     protected static ?string $tenantOwnershipRelationshipName = 'tenant';
     protected static ?string $recordTitleAttribute = 'name';

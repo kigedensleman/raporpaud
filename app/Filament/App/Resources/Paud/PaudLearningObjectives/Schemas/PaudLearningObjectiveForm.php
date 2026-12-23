@@ -6,6 +6,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 
 class PaudLearningObjectiveForm
@@ -14,6 +15,8 @@ class PaudLearningObjectiveForm
     {
         return $schema
             ->components([
+                Section::make('Tujuan Pembelajaran')
+                    ->schema([
                 Select::make('aspect')
                     ->label('Elemen Capaian Pembelajaran')
                     ->options([
@@ -49,6 +52,8 @@ class PaudLearningObjectiveForm
                 Toggle::make('is_active')
                     ->label('Aktif')
                     ->default(true),
+            ])
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
             ]);
     }
 }
