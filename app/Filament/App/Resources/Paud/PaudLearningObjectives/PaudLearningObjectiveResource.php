@@ -2,11 +2,14 @@
 
 namespace App\Filament\App\Resources\Paud\PaudLearningObjectives;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages\CreatePaudLearningObjective;
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages\EditPaudLearningObjective;
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Pages\ListPaudLearningObjectives;
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Schemas\PaudLearningObjectiveForm;
 use App\Filament\App\Resources\Paud\PaudLearningObjectives\Tables\PaudLearningObjectivesTable;
+use App\Services\FilamentSelectedTenantAccess;
 use App\Models\Paud\PaudLearningObjective;
 use BackedEnum;
 use Filament\Resources\Resource;
@@ -16,7 +19,10 @@ use Filament\Tables\Table;
 
 class PaudLearningObjectiveResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = PaudLearningObjective::class;
+    protected static ?string $tenantOwnershipRelationshipName = 'tenant';
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedRectangleStack;
 
@@ -28,7 +34,7 @@ class PaudLearningObjectiveResource extends Resource
 
     public static function canViewAny(): bool
     {
-        return auth()->user()?->role === 'tenant_admin';
+        return app(FilamentSelectedTenantAccess::class)->allows('tenant_admin');
     }
 
 

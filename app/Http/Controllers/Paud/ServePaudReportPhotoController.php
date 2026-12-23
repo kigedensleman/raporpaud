@@ -22,7 +22,8 @@ class ServePaudReportPhotoController extends Controller
         $report->loadMissing(['tenant', 'student.classGroup']);
         $tenant = $report->tenant;
         $isSuperAdmin = $user->role === 'super_admin';
-        abort_unless($isSuperAdmin || ($tenant && $authorizer->allows($user, $tenant)), 404);
+        abort_unless($tenant && app(\App\Services\TenantProductAccess::class)->canView($tenant), 404);
+        abort_unless($isSuperAdmin || $authorizer->allows($user, $tenant), 404);
 
         if (! $isSuperAdmin && $tenant && $authorizer->roleFor($user, $tenant) === 'teacher') {
             abort_unless((int) $report->student?->classGroup?->homeroom_teacher_id === (int) $user->id, 404);
@@ -35,7 +36,7 @@ class ServePaudReportPhotoController extends Controller
 
     public function parent(Request $request, Tenant $tenant, PaudReport $report, string $aspect, int $index): BinaryFileResponse
     {
-        abort_unless($tenant->hasActiveSubscription(), 404);
+        abort_unless(app(\App\Services\TenantProductAccess::class)->canView($tenant), 404);
 
         $access = $request->session()->get('parent_portal');
         abort_unless(

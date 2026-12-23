@@ -23,11 +23,7 @@ class PrintPaudReportController extends Controller
             'Anda tidak memiliki akses ke dokumen rapor ini.',
         );
 
-        // Until product entitlements replace the legacy tenant-wide field, keep
-        // expired RaporPAUD tenants from printing through this standalone route.
-        if (! $isSuperAdmin) {
-            abort_unless($tenant->hasActiveSubscription(), 403, 'Masa aktif layanan lembaga Anda telah berakhir.');
-        }
+        app(\App\Services\TenantProductAccess::class)->abortUnlessCanPrint($tenant);
 
         $report->load(['tenant', 'academicPeriod', 'student.classGroup.homeroomTeacher', 'reviewedBy']);
         $tenant = $report->tenant;

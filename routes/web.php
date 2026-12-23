@@ -7,6 +7,8 @@ use App\Http\Controllers\Academic\DapodikHelperDownloadController;
 use App\Http\Controllers\Academic\DapodikHelperUploadController;
 use App\Http\Controllers\Paud\ServePaudReportPhotoController;
 use App\Http\Controllers\Parent\ParentAccessController;
+use App\Http\Controllers\Member\MemberSchoolController;
+use App\Http\Middleware\EnsureAuthenticatedMember;
 use App\Models\User;
 use App\Models\Core\SystemSetting;
 use App\Models\Core\Tenant;
@@ -41,6 +43,19 @@ Route::get('/', function () {
         ],
     ]);
 })->name('home');
+
+Route::prefix('member')->name('member.')->middleware(EnsureAuthenticatedMember::class)->group(function (): void {
+    Route::get('/schools/create', [MemberSchoolController::class, 'create'])->name('schools.create');
+    Route::post('/verification/request', [MemberSchoolController::class, 'requestVerification'])
+        ->middleware('throttle:10,1')
+        ->name('verification.request');
+    Route::post('/verification/confirm', [MemberSchoolController::class, 'confirmVerification'])
+        ->middleware('throttle:10,15')
+        ->name('verification.confirm');
+    Route::post('/schools', [MemberSchoolController::class, 'store'])
+        ->middleware('throttle:10,1')
+        ->name('schools.store');
+});
 
 Route::prefix('orang-tua/{tenant:slug}')->name('parent.')->group(function (): void {
     Route::get('/', [ParentAccessController::class, 'login'])->name('login');

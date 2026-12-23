@@ -4,6 +4,7 @@ namespace App\Models\Catalog;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ProductPlan extends Model
 {
@@ -24,5 +25,10 @@ class ProductPlan extends Model
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
+    }
+
+    public function tenantSubscriptions(): HasMany
+    {
+        return $this->hasMany(TenantProductSubscription::class);
     }
 }

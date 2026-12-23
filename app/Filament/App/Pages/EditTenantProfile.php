@@ -9,18 +9,44 @@ use Filament\Forms\Components\Toggle;
 use Filament\Pages\Tenancy\EditTenantProfile as BaseEditTenantProfile;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use App\Services\FilamentSelectedTenantAccess;
+use App\Services\TenantProductAccess;
+use Filament\Facades\Filament;
 use Illuminate\Database\Eloquent\Model;
 
 class EditTenantProfile extends BaseEditTenantProfile
 {
     public static function canView(Model $tenant): bool
     {
-        return auth()->user()?->role === 'tenant_admin';
+        $user = auth()->user();
+
+        $selectedTenant = $tenant instanceof \App\Models\Core\Tenant ? $tenant : null;
+
+        return $user instanceof \App\Models\User
+            && $selectedTenant
+            && app(TenantProductAccess::class)->canView($selectedTenant)
+            && app(FilamentSelectedTenantAccess::class)->allowsFor($user, $selectedTenant, 'tenant_admin');
     }
 
     public static function getLabel(): string
     {
         return 'Profil & Pengaturan Rapor';
+    }
+
+    protected function beforeSave(): void
+    {
+        app(TenantProductAccess::class)->abortUnlessCanEdit(
+            Filament::getTenant() instanceof \App\Models\Core\Tenant ? Filament::getTenant() : null,
+        );
+    }
+
+    protected function getFormActions(): array
+    {
+        if (! app(TenantProductAccess::class)->canEditSelectedTenant()) {
+            return [];
+        }
+
+        return parent::getFormActions();
     }
 
     public function form(Schema $schema): Schema
@@ -64,7 +90,8 @@ class EditTenantProfile extends BaseEditTenantProfile
                             ->label('Alamat Jalan / Dusun / RT-RW')
                             ->rows(2)
                             ->columnSpanFull(),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(TenantProductAccess::class)->isSelectedTenantReadOnly()),
 
                 Section::make('Saklar Komponen Buku Rapor (Aktifkan / Nonaktifkan)')
                     ->description('Pilih bagian mana saja yang ingin ditampilkan pada formulir guru dan hasil cetak PDF rapor.')
@@ -105,7 +132,8 @@ class EditTenantProfile extends BaseEditTenantProfile
                         Toggle::make('report_settings.enable_mutation_sheet')
                             ->label('12. Lembar Keterangan Mutasi (Pindah Sekolah)')
                             ->default(false),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(TenantProductAccess::class)->isSelectedTenantReadOnly()),
             ]);
     }
 }

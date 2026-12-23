@@ -5,6 +5,7 @@ namespace App\Filament\App\Resources\Academic\ClassGroups\Schemas;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -14,6 +15,8 @@ class ClassGroupForm
     {
         return $schema
             ->components([
+                Section::make('Data Kelompok Kelas')
+                    ->schema([
                 Select::make('academic_period_id')
                     ->label('Tahun Ajaran & Semester')
                     ->relationship(
@@ -44,6 +47,8 @@ class ClassGroupForm
                     )
                     ->searchable()
                     ->preload(),
+            ])
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
             ]);
     }
 }

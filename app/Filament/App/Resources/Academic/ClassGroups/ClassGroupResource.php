@@ -2,11 +2,14 @@
 
 namespace App\Filament\App\Resources\Academic\ClassGroups;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Academic\ClassGroups\Pages\CreateClassGroup;
 use App\Filament\App\Resources\Academic\ClassGroups\Pages\EditClassGroup;
 use App\Filament\App\Resources\Academic\ClassGroups\Pages\ListClassGroups;
 use App\Filament\App\Resources\Academic\ClassGroups\Schemas\ClassGroupForm;
 use App\Filament\App\Resources\Academic\ClassGroups\Tables\ClassGroupsTable;
+use App\Services\FilamentSelectedTenantAccess;
 use App\Models\Academic\ClassGroup;
 use BackedEnum;
 use Filament\Resources\Resource;
@@ -17,7 +20,10 @@ use Illuminate\Database\Eloquent\Builder;
 
 class ClassGroupResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = ClassGroup::class;
+    protected static ?string $tenantOwnershipRelationshipName = 'tenant';
     protected static ?string $recordTitleAttribute = 'name';
 
     protected static ?string $navigationLabel = 'Kelompok Kelas';
@@ -33,7 +39,7 @@ class ClassGroupResource extends Resource
         $user = auth()->user();
 
         // Jika yang login adalah Guru Kelas, hanya tampilkan rombel kelas yang dia ampu
-        if ($user && $user->role === 'teacher') {
+        if ($user && app(FilamentSelectedTenantAccess::class)->role() === 'teacher') {
             $query->where('homeroom_teacher_id', $user->id);
         }
 
@@ -61,7 +67,7 @@ class ClassGroupResource extends Resource
 
     public static function canViewAny(): bool
 {
-    return auth()->user()?->role === 'tenant_admin';
+    return app(FilamentSelectedTenantAccess::class)->allows('tenant_admin');
 }
 
 }

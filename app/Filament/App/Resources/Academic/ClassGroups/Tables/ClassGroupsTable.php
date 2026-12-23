@@ -2,8 +2,10 @@
 
 namespace App\Filament\App\Resources\Academic\ClassGroups\Tables;
 
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 
@@ -20,8 +22,14 @@ class ClassGroupsTable
                 TextColumn::make('homeroomTeacher.name')->label('Wali Kelas')->placeholder('-'),
             ])
             ->recordActions([
-                EditAction::make(),
-                DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+                ViewAction::make()
+                    ->label('Lihat')
+                    ->visible(fn (): bool => ! app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
+                EditAction::make()
+                    ->label('Ubah')
+                    ->visible(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant())
+                    ->authorize(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
+                DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo() && app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
             ]);
     }
 }

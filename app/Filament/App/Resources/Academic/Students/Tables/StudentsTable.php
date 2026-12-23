@@ -2,8 +2,10 @@
 
 namespace App\Filament\App\Resources\Academic\Students\Tables;
 
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use App\Filament\App\Resources\Academic\Students\StudentResource;
 use App\Models\Academic\Student;
 use Filament\Tables\Columns\TextColumn;
@@ -25,12 +27,18 @@ class StudentsTable
                 TextColumn::make('status')->label('Status')->badge(),
             ])
          ->recordActions([
-    EditAction::make(),
+    ViewAction::make()
+                    ->label('Lihat')
+                    ->visible(fn (): bool => ! app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
+                EditAction::make()
+                    ->label('Ubah')
+                    ->visible(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant())
+                    ->authorize(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
     Action::make('portfolio')
         ->label('Portofolio')
         ->color('info')
         ->url(fn (Student $record): string => StudentResource::getUrl('portfolio', ['record' => $record])),
-    DeleteAction::make()->visible(fn () => auth()->user()?->tenant?->isDemoTenant() !== true),
+    DeleteAction::make()->visible(fn () => app(FilamentSelectedTenantAccess::class)->isSelectedTenantNonDemo() && app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
             ]);
     }
 }

@@ -7,6 +7,7 @@ use App\Filament\App\Widgets\SchoolStatsOverview;
 use App\Filament\App\Widgets\SchoolSetupChecklist;
 use App\Http\Middleware\CheckTenantSubscription;
 use App\Models\Core\Tenant;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Http\Middleware\Authenticate;
@@ -54,6 +55,12 @@ class AppPanelProvider extends PanelProvider
             ->discoverResources(in: app_path('Filament/App/Resources'), for: 'App\\Filament\\App\\Resources')
             ->discoverPages(in: app_path('Filament/App/Pages'), for: 'App\\Filament\\App\\Pages')
             ->navigationItems([
+                NavigationItem::make('Sekolah Saya')
+                    ->icon('heroicon-o-building-office-2')
+                    ->group('Akun Member')
+                    ->sort(0)
+                    ->url(fn (): string => route('member.schools.create'))
+                    ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin'),
                 NavigationItem::make('Impor Dapodik')
                     ->icon('heroicon-o-arrow-up-tray')
                     ->group('Pengelolaan Data')
@@ -62,7 +69,8 @@ class AppPanelProvider extends PanelProvider
                         ? route('app.dapodik-import', ['tenant' => Filament::getTenant()->slug])
                         : '#')
                     ->isActiveWhen(fn (): bool => request()->routeIs('app.dapodik-import'))
-                    ->visible(fn (): bool => auth()->user()?->role === 'tenant_admin' && Filament::getTenant() !== null),
+                    ->visible(fn (): bool => app(FilamentSelectedTenantAccess::class)->allows('tenant_admin')
+                        && app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant()),
             ])
             ->pages([
                 Dashboard::class,
@@ -100,7 +108,7 @@ class AppPanelProvider extends PanelProvider
 
                     $tenantName = e(Filament::getTenant()->name);
                     $userName = e(auth()->user()?->name ?? 'Bapak/Ibu');
-                    $roleLabel = auth()->user()?->role === 'tenant_admin' ? 'Operator / Admin Sekolah' : 'Guru Kelas';
+                    $roleLabel = app(FilamentSelectedTenantAccess::class)->role() === 'tenant_admin' ? 'Operator / Admin Sekolah' : 'Guru Kelas';
                     $raporUrl = \App\Filament\App\Resources\Paud\PaudReports\PaudReportResource::getUrl('index');
 
                     return new HtmlString("

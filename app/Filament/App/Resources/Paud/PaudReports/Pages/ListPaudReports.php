@@ -7,6 +7,7 @@ use App\Models\Academic\AcademicPeriod;
 use App\Models\Academic\ClassGroup;
 use App\Models\Academic\Student;
 use App\Models\Paud\PaudReport;
+use App\Services\FilamentSelectedTenantAccess;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
 use Filament\Facades\Filament;
@@ -22,6 +23,7 @@ class ListPaudReports extends ListRecords
     {
         return [
             Action::make('batch_create_reports')
+                ->visible(fn (): bool => app(\App\Services\TenantProductAccess::class)->canEditSelectedTenant())
                 ->label('Siapkan Rapor Sekelas')
                 ->color('info')
                 ->modalHeading('Buat Draf Rapor Otomatis untuk Satu Kelas')
@@ -45,7 +47,7 @@ class ListPaudReports extends ListRecords
                             $query = ClassGroup::where('tenant_id', Filament::getTenant()->id);
 
                             // Jika guru kelas, hanya tampilkan kelas yang dia ampu
-                            if ($user && $user->role === 'teacher') {
+                            if ($user && app(FilamentSelectedTenantAccess::class)->role() === 'teacher') {
                                 $query->where('homeroom_teacher_id', $user->id);
                             }
 
@@ -54,9 +56,19 @@ class ListPaudReports extends ListRecords
                         ->required(),
                 ])
                 ->action(function (array $data) {
-                    $tenantId = Filament::getTenant()->id;
+                    $tenant = app(FilamentSelectedTenantAccess::class)->tenant();
+                    app(\App\Services\TenantProductAccess::class)->abortUnlessCanEdit($tenant);
+                    abort_unless($tenant && app(FilamentSelectedTenantAccess::class)->allows('tenant_admin', 'teacher'), 403);
+
+                    $tenantId = (int) $tenant->id;
+                    $period = AcademicPeriod::query()->where('tenant_id', $tenantId)->findOrFail($data['academic_period_id']);
+                    $classGroup = ClassGroup::query()->where('tenant_id', $tenantId)->findOrFail($data['class_group_id']);
+                    if (app(FilamentSelectedTenantAccess::class)->role() === 'teacher') {
+                        abort_unless((int) $classGroup->homeroom_teacher_id === (int) auth()->id(), 403);
+                    }
+
                     $students = Student::where('tenant_id', $tenantId)
-                        ->where('class_group_id', $data['class_group_id'])
+                        ->where('class_group_id', $classGroup->id)
                         ->where('status', 'active')
                         ->get();
 
@@ -73,7 +85,7 @@ class ListPaudReports extends ListRecords
                         $report = PaudReport::firstOrCreate(
                             [
                                 'tenant_id' => $tenantId,
-                                'academic_period_id' => $data['academic_period_id'],
+                                'academic_period_id' => $period->id,
                                 'student_id' => $student->id,
                             ],
                             [

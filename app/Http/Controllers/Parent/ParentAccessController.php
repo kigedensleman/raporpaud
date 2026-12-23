@@ -301,6 +301,6 @@ class ParentAccessController extends Controller
 
     private function ensureTenantActive(Tenant $tenant): void
     {
-        abort_unless($tenant->hasActiveSubscription(), 404);
+        abort_unless(app(\App\Services\TenantProductAccess::class)->canView($tenant), 404);
     }
 }

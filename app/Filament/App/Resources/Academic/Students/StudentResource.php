@@ -2,12 +2,15 @@
 
 namespace App\Filament\App\Resources\Academic\Students;
 
+use App\Filament\App\Resources\Concerns\HasTenantProductAuthorization;
+
 use App\Filament\App\Resources\Academic\Students\Pages\CreateStudent;
 use App\Filament\App\Resources\Academic\Students\Pages\EditStudent;
 use App\Filament\App\Resources\Academic\Students\Pages\ListStudents;
 use App\Filament\App\Resources\Academic\Students\Pages\PortfolioStudent;
 use App\Filament\App\Resources\Academic\Students\Schemas\StudentForm;
 use App\Filament\App\Resources\Academic\Students\Tables\StudentsTable;
+use App\Services\FilamentSelectedTenantAccess;
 use Illuminate\Database\Eloquent\Builder;
 use App\Models\Academic\Student;
 use BackedEnum;
@@ -18,7 +21,10 @@ use Filament\Tables\Table;
 
 class StudentResource extends Resource
 {
+    use HasTenantProductAuthorization;
+
     protected static ?string $model = Student::class;
+    protected static ?string $tenantOwnershipRelationshipName = 'tenant';
     protected static ?string $recordTitleAttribute = 'full_name';
     protected static ?string $navigationLabel = 'Peserta Didik';
 protected static ?string $modelLabel = 'Siswa';
@@ -55,18 +61,21 @@ protected static ?int $navigationSort = 3;
         ];
     }
 
-    public static function getEloquentQuery(): Builder
-{
-    $query = parent::getEloquentQuery();
-    $user = auth()->user();
-
-    // Jika yang login adalah Guru Kelas, hanya tampilkan murid di kelas yang dia ampu
-    if ($user && $user->role === 'teacher') {
-        $query->whereHas('classGroup', function (Builder $q) use ($user) {
-            $q->where('homeroom_teacher_id', $user->id);
-        });
+    public static function canViewAny(): bool
+    {
+        return app(FilamentSelectedTenantAccess::class)->allows('tenant_admin', 'teacher');
     }
 
-    return $query;
-}
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+        $user = auth()->user();
+
+        // Guru hanya dapat melihat murid di kelas yang diampu pada tenant terpilih.
+        if ($user && app(FilamentSelectedTenantAccess::class)->role() === 'teacher') {
+            $query->whereHas('classGroup', fn (Builder $classQuery) => $classQuery->where('homeroom_teacher_id', $user->id));
+        }
+
+        return $query;
+    }
 }

@@ -23,4 +23,9 @@ class Product extends Model
     {
         return $this->hasMany(ProductPlan::class)->orderBy('sort_order');
     }
+
+    public function tenantSubscriptions(): HasMany
+    {
+        return $this->hasMany(TenantProductSubscription::class);
+    }
 }

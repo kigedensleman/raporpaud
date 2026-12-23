@@ -31,7 +31,7 @@
                     <article class="report">
                         <div class="period">
                             <h3 style="margin:0">{{ $report['period'] }}</h3>
-                            <span class="badge">Final@if ($report['report_date']) · {{ $report['report_date'] }}@endif</span>
+                            <span class="badge">Final{{ $report['report_date'] ? ' · ' . $report['report_date'] : '' }}</span>
                         </div>
                         @forelse ($report['sections'] as $section)
                             <div class="aspect">

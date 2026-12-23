@@ -6,6 +6,7 @@ use App\Models\Academic\Student;
 use App\Models\Paud\PaudLearningObjective;
 use App\Services\PaudLearningGoalSummaryBuilder;
 use App\Services\PaudNarrativeGeneratorService;
+use App\Services\TenantProductAccess;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\FileUpload;
@@ -36,7 +37,17 @@ class PaudReportForm
                         ->relationship(
                             name: 'academicPeriod',
                             titleAttribute: 'name',
-                            modifyQueryUsing: fn (Builder $query) => $query->where('tenant_id', auth()->user()?->tenant_id)
+                            modifyQueryUsing: function (Builder $query) {
+                                $tenant = Filament::getTenant();
+                                $user = auth()->user();
+
+                                if (! $user || ! $tenant || ! app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant)) {
+                                    $query->whereRaw('1 = 0');
+                                    return;
+                                }
+
+                                $query->where('tenant_id', $tenant->id);
+                            }
                         )
                         ->getOptionLabelFromRecordUsing(fn ($record) => "{$record->academic_year} - {$record->name}")
                         ->required(),
@@ -47,9 +58,16 @@ class PaudReportForm
                             titleAttribute: 'full_name',
                             modifyQueryUsing: function (Builder $query) {
                                 $user = auth()->user();
-                                $query->where('tenant_id', $user->tenant_id);
+                                $tenant = Filament::getTenant();
 
-                                if ($user->role === 'teacher') {
+                                if (! $user || ! $tenant || ! app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant)) {
+                                    $query->whereRaw('1 = 0');
+                                    return;
+                                }
+
+                                $query->where('tenant_id', $tenant->id);
+
+                                if (app(\App\Services\TenantMembershipAuthorizer::class)->roleFor($user, $tenant) === 'teacher') {
                                     $query->whereHas('classGroup', fn (Builder $q) => $q->where('homeroom_teacher_id', $user->id));
                                 }
                             }
@@ -77,6 +95,7 @@ class PaudReportForm
                         ->visible(fn (Get $get): bool => filled($get('review_note')))
                         ->columnSpanFull(),
                 ])
+                ->disabled(fn (): bool => app(TenantProductAccess::class)->isSelectedTenantReadOnly())
                 ->columns(['default' => 1, 'md' => 3]),
         ];
 
@@ -204,6 +223,7 @@ class PaudReportForm
         $evidenceField = "generator_state.{$aspectKey}.evidence";
 
         $runGenerator = function (Get $get, Set $set, bool $useAi) use ($objectives, $aspectKey, $evidenceField, $narrativeField, $aspectLabel, $showAtpChecklist) {
+            app(TenantProductAccess::class)->abortUnlessCanEdit(Filament::getTenant());
             $studentId = $get('student_id');
             if (! $studentId) {
                 Notification::make()
@@ -219,7 +239,8 @@ class PaudReportForm
                 ->whereKey($studentId);
 
             $user = auth()->user();
-            if ($user?->role === 'teacher') {
+            $tenant = Filament::getTenant();
+            if ($user && $tenant && app(\App\Services\TenantMembershipAuthorizer::class)->roleFor($user, $tenant) === 'teacher') {
                 $studentQuery->whereHas('classGroup', fn (Builder $query) => $query->where('homeroom_teacher_id', $user->id));
             }
 
@@ -303,10 +324,12 @@ class PaudReportForm
                         Action::make("generate_ai_{$aspectKey}")
                             ->label('Buat narasi dengan AI')
                             ->color('success')
+                            ->visible(fn (): bool => app(TenantProductAccess::class)->canEditSelectedTenant())
                             ->action(fn (Get $get, Set $set) => $runGenerator($get, $set, true)),
                         Action::make("generate_tpl_{$aspectKey}")
                             ->label('Buat narasi cepat')
                             ->color('gray')
+                            ->visible(fn (): bool => app(TenantProductAccess::class)->canEditSelectedTenant())
                             ->action(fn (Get $get, Set $set) => $runGenerator($get, $set, false)),
                     ])
                     ->columnSpanFull(),
@@ -325,6 +348,7 @@ class PaudReportForm
 
         return Tab::make($tabTitle)
             ->schema($components)
+            ->disabled(fn (): bool => app(TenantProductAccess::class)->isSelectedTenantReadOnly())
             ->columns(1);
     }
 }

@@ -6,6 +6,7 @@ use App\Models\Academic\AcademicPeriod;
 use App\Models\Academic\ClassGroup;
 use App\Models\Academic\DapodikImportSession;
 use App\Models\Academic\Student;
+use App\Models\Catalog\Product;
 use App\Models\Core\Tenant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -41,6 +42,13 @@ class DapodikCsvImportTest extends TestCase
             'tenant_id' => $this->tenant->id,
             'role' => 'tenant_admin',
             'is_active' => true,
+        ]);
+        Product::create([
+            'slug' => 'raporpaud',
+            'name' => 'RaporPAUD',
+            'status' => 'active',
+            'is_active' => true,
+            'is_public' => true,
         ]);
         $this->period = AcademicPeriod::create([
             'tenant_id' => $this->tenant->id,

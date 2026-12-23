@@ -23,7 +23,18 @@ class StudentForm
                             ->relationship(
                                 name: 'classGroup',
                                 titleAttribute: 'name',
-                                modifyQueryUsing: fn (Builder $query) => $query->where('tenant_id', auth()->user()?->tenant_id)
+                                modifyQueryUsing: function (Builder $query) {
+                                    $user = auth()->user();
+                                    $tenant = \Filament\Facades\Filament::getTenant();
+                                    $authorizer = app(\App\Services\TenantMembershipAuthorizer::class);
+
+                                    if (! $user || ! $tenant || ! $authorizer->allows($user, $tenant)) {
+                                        $query->whereRaw('1 = 0');
+                                        return;
+                                    }
+
+                                    $query->where('tenant_id', $tenant->id);
+                                }
                             )
                             ->required(),
                         TextInput::make('full_name')
@@ -78,7 +89,8 @@ class StudentForm
                             ])
                             ->default('active')
                             ->required(),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
 
                 Section::make('Keterangan Orang Tua / Wali & Alamat')
                     ->schema([
@@ -92,7 +104,8 @@ class StudentForm
                         TextInput::make('address_district')->label('Kecamatan'),
                         TextInput::make('address_regency')->label('Kabupaten / Kota'),
                         TextInput::make('address_province')->label('Provinsi'),
-                    ])->columns(2),
+                    ])->columns(2)
+                    ->disabled(fn (): bool => app(\App\Services\TenantProductAccess::class)->isSelectedTenantReadOnly()),
             ]);
     }
 }
