@@ -8,6 +8,7 @@ use App\Http\Controllers\Academic\DapodikHelperUploadController;
 use App\Http\Controllers\Paud\ServePaudReportPhotoController;
 use App\Http\Controllers\Parent\ParentAccessController;
 use App\Http\Controllers\Member\MemberAuthController;
+use App\Http\Controllers\Member\MemberGoogleAuthController;
 use App\Http\Controllers\Member\MemberSchoolController;
 use App\Http\Middleware\EnsureAuthenticatedMember;
 use App\Models\User;
@@ -50,6 +51,12 @@ Route::prefix('member')->name('member.')->group(function (): void {
     Route::post('/register', [MemberAuthController::class, 'store'])->middleware('throttle:5,1')->name('register.store');
     Route::get('/login', [MemberAuthController::class, 'login'])->name('login');
     Route::post('/login', [MemberAuthController::class, 'authenticate'])->middleware('throttle:5,1')->name('login.store');
+    Route::get('/google/redirect', [MemberGoogleAuthController::class, 'redirect'])
+        ->middleware('throttle:10,1')
+        ->name('google.redirect');
+    Route::get('/google/callback', [MemberGoogleAuthController::class, 'callback'])
+        ->middleware('throttle:20,1')
+        ->name('google.callback');
     Route::post('/logout', [MemberAuthController::class, 'logout'])->middleware(EnsureAuthenticatedMember::class)->name('logout');
 
     Route::middleware(EnsureAuthenticatedMember::class)->group(function (): void {
