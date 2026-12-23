@@ -23,7 +23,18 @@ class StudentForm
                             ->relationship(
                                 name: 'classGroup',
                                 titleAttribute: 'name',
-                                modifyQueryUsing: fn (Builder $query) => $query->where('tenant_id', auth()->user()?->tenant_id)
+                                modifyQueryUsing: function (Builder $query) {
+                                    $user = auth()->user();
+                                    $tenant = \Filament\Facades\Filament::getTenant();
+                                    $authorizer = app(\App\Services\TenantMembershipAuthorizer::class);
+
+                                    if (! $user || ! $tenant || ! $authorizer->allows($user, $tenant)) {
+                                        $query->whereRaw('1 = 0');
+                                        return;
+                                    }
+
+                                    $query->where('tenant_id', $tenant->id);
+                                }
                             )
                             ->required(),
                         TextInput::make('full_name')

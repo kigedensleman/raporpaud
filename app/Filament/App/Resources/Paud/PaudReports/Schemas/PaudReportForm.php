@@ -36,7 +36,17 @@ class PaudReportForm
                         ->relationship(
                             name: 'academicPeriod',
                             titleAttribute: 'name',
-                            modifyQueryUsing: fn (Builder $query) => $query->where('tenant_id', auth()->user()?->tenant_id)
+                            modifyQueryUsing: function (Builder $query) {
+                                $tenant = Filament::getTenant();
+                                $user = auth()->user();
+
+                                if (! $user || ! $tenant || ! app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant)) {
+                                    $query->whereRaw('1 = 0');
+                                    return;
+                                }
+
+                                $query->where('tenant_id', $tenant->id);
+                            }
                         )
                         ->getOptionLabelFromRecordUsing(fn ($record) => "{$record->academic_year} - {$record->name}")
                         ->required(),
@@ -47,9 +57,16 @@ class PaudReportForm
                             titleAttribute: 'full_name',
                             modifyQueryUsing: function (Builder $query) {
                                 $user = auth()->user();
-                                $query->where('tenant_id', $user->tenant_id);
+                                $tenant = Filament::getTenant();
 
-                                if ($user->role === 'teacher') {
+                                if (! $user || ! $tenant || ! app(\App\Services\TenantMembershipAuthorizer::class)->allows($user, $tenant)) {
+                                    $query->whereRaw('1 = 0');
+                                    return;
+                                }
+
+                                $query->where('tenant_id', $tenant->id);
+
+                                if (app(\App\Services\TenantMembershipAuthorizer::class)->roleFor($user, $tenant) === 'teacher') {
                                     $query->whereHas('classGroup', fn (Builder $q) => $q->where('homeroom_teacher_id', $user->id));
                                 }
                             }
@@ -219,7 +236,8 @@ class PaudReportForm
                 ->whereKey($studentId);
 
             $user = auth()->user();
-            if ($user?->role === 'teacher') {
+            $tenant = Filament::getTenant();
+            if ($user && $tenant && app(\App\Services\TenantMembershipAuthorizer::class)->roleFor($user, $tenant) === 'teacher') {
                 $studentQuery->whereHas('classGroup', fn (Builder $query) => $query->where('homeroom_teacher_id', $user->id));
             }
 

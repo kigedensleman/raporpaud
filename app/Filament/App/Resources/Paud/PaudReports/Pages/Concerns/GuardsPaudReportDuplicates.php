@@ -11,11 +11,12 @@ trait GuardsPaudReportDuplicates
     protected function haltIfDuplicatePaudReport(?int $ignoreReportId = null): void
     {
         $data = $this->data ?? [];
-        $tenantId = Filament::getTenant()?->id ?? auth()->user()?->tenant_id;
+        $tenantId = Filament::getTenant()?->id;
+        abort_unless($tenantId, 403);
         $periodId = $data['academic_period_id'] ?? null;
         $studentId = $data['student_id'] ?? null;
 
-        if (! $tenantId || ! $periodId || ! $studentId) {
+        if (! $periodId || ! $studentId) {
             return;
         }
 

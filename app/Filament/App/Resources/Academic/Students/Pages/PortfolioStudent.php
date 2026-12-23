@@ -25,15 +25,18 @@ class PortfolioStudent extends Page
     public function mount(int|string $record): void
     {
         $user = auth()->user();
-        abort_unless($user && $user->tenant_id, 403);
+        $tenant = \Filament\Facades\Filament::getTenant();
+        $authorizer = app(\App\Services\TenantMembershipAuthorizer::class);
+        abort_unless($user && $tenant && $authorizer->allows($user, $tenant), 403);
+        $tenantId = (int) $tenant->id;
 
         $student = StudentResource::getEloquentQuery()
-            ->where('tenant_id', $user->tenant_id)
+            ->where('tenant_id', $tenantId)
             ->with('classGroup')
             ->findOrFail($record);
 
         // Teachers can access only students in their own homeroom class.
-        if ($user->role === 'teacher') {
+        if ($authorizer->roleFor($user, $tenant) === 'teacher') {
             abort_unless($student->classGroup?->homeroom_teacher_id === $user->id, 403);
         }
 
@@ -41,7 +44,7 @@ class PortfolioStudent extends Page
         $this->className = $student->classGroup?->name ?? 'Kelompok belum diatur';
 
         $reports = PaudReport::query()
-            ->where('tenant_id', $user->tenant_id)
+            ->where('tenant_id', $tenantId)
             ->where('student_id', $student->id)
             ->where('status', 'published')
             ->with('academicPeriod')
@@ -59,7 +62,7 @@ class PortfolioStudent extends Page
             ['key' => 'p5', 'label' => 'Projek P5', 'narrative' => 'p5_narrative', 'photos' => 'p5_photos'],
         ];
 
-        $this->portfolio = $reports->map(function (PaudReport $report) use ($aspects, $user): array {
+        $this->portfolio = $reports->map(function (PaudReport $report) use ($aspects, $user, $tenantId): array {
             $period = $report->academicPeriod;
             $sections = [];
 
@@ -73,7 +76,7 @@ class PortfolioStudent extends Page
                 $photos = [];
                 foreach (is_array($photoPaths) ? $photoPaths : [] as $index => $path) {
                     if (! is_string($path)
-                        || ! Str::startsWith($path, 'tenants/' . $user->tenant_id . '/rapor/')
+                        || ! Str::startsWith($path, 'tenants/' . $tenantId . '/rapor/')
                         || Str::contains($path, '..') || str_contains($path, chr(92))
                         || ! Storage::disk('local')->exists($path)) {
                         continue;
