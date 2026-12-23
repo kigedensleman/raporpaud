@@ -3,7 +3,9 @@
 namespace App\Models;
 
 use App\Models\Core\Tenant;
+use App\Models\Core\TenantMembership;
 use App\Models\Concerns\PreventsDemoTenantDeletion;
+use App\Services\TenantMembershipAuthorizer;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasTenants;
 use Filament\Panel;
@@ -52,7 +54,7 @@ class User extends Authenticatable implements FilamentUser, HasTenants
         }
 
         if ($panel->getId() === 'app') {
-            return in_array($this->role, ['tenant_admin', 'teacher']) && $this->tenant_id !== null;
+            return $this->getTenants($panel)->isNotEmpty();
         }
 
         return false;
@@ -60,11 +62,44 @@ class User extends Authenticatable implements FilamentUser, HasTenants
 
     public function getTenants(Panel $panel): Collection
     {
-        return $this->tenant ? collect([$this->tenant]) : collect();
+        if ($panel->getId() !== 'app' || ! $this->is_active || ! $this->exists) {
+            return collect();
+        }
+
+        $tenantIds = TenantMembership::query()
+            ->where('user_id', $this->getKey())
+            ->where('is_active', true)
+            ->whereIn('role', ['tenant_admin', 'teacher'])
+            ->pluck('tenant_id');
+
+        // Preserve legacy accounts while an explicit membership row always takes precedence.
+        if ($this->tenant_id !== null) {
+            $tenantIds->push($this->tenant_id);
+        }
+
+        $tenantIds = $tenantIds->filter()->unique()->values();
+        if ($tenantIds->isEmpty()) {
+            return collect();
+        }
+
+        $authorizer = app(TenantMembershipAuthorizer::class);
+
+        return Tenant::query()
+            ->whereIn('id', $tenantIds)
+            ->where('is_active', true)
+            ->orderBy('id')
+            ->get()
+            ->filter(fn (Tenant $tenant): bool => $authorizer->allows($this, $tenant, ['tenant_admin', 'teacher']))
+            ->values();
     }
 
     public function canAccessTenant(Model $tenant): bool
     {
-        return $this->tenant_id === $tenant->id;
+        if (! ($tenant instanceof Tenant) || ! $this->is_active || ! $tenant->is_active) {
+            return false;
+        }
+
+        return app(TenantMembershipAuthorizer::class)
+            ->allows($this, $tenant, ['tenant_admin', 'teacher']);
     }
 }

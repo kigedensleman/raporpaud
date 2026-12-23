@@ -33,6 +33,12 @@ class FilamentTenantResourceScopeTest extends TestCase
             'role' => 'tenant_admin',
             'is_active' => true,
         ]);
+        TenantMembership::query()->create([
+            'user_id' => $operator->id,
+            'tenant_id' => $tenantB->id,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
         $teacherA = $this->makeTeacher($tenantA);
         $teacherB = $this->makeTeacher($tenantB);
         $periodA = $this->makePeriod($tenantA);
@@ -47,14 +53,14 @@ class FilamentTenantResourceScopeTest extends TestCase
         $objectiveB = $this->makeObjective($tenantB, 'Indikator B');
 
         $this->actingAs($operator);
-        $this->bootPanelFor($tenantA);
+        $this->bootPanelFor($tenantB);
 
-        $this->assertSame([$periodA->id], AcademicPeriodResource::getEloquentQuery()->get()->modelKeys());
-        $this->assertSame([$classA->id], ClassGroupResource::getEloquentQuery()->get()->modelKeys());
-        $this->assertSame([$studentA->id], StudentResource::getEloquentQuery()->get()->modelKeys());
-        $this->assertSame([$reportA->id], PaudReportResource::getEloquentQuery()->get()->modelKeys());
-        $this->assertSame([$objectiveA->id], PaudLearningObjectiveResource::getEloquentQuery()->get()->modelKeys());
-        $this->assertSame([$teacherA->id], TeacherResource::getEloquentQuery()->get()->modelKeys());
+        $this->assertSame([$periodB->id], AcademicPeriodResource::getEloquentQuery()->get()->modelKeys());
+        $this->assertSame([$classB->id], ClassGroupResource::getEloquentQuery()->get()->modelKeys());
+        $this->assertSame([$studentB->id], StudentResource::getEloquentQuery()->get()->modelKeys());
+        $this->assertSame([$reportB->id], PaudReportResource::getEloquentQuery()->get()->modelKeys());
+        $this->assertSame([$objectiveB->id], PaudLearningObjectiveResource::getEloquentQuery()->get()->modelKeys());
+        $this->assertSame([$teacherB->id], TeacherResource::getEloquentQuery()->get()->modelKeys());
 
         $this->assertNotSame($periodA->id, $periodB->id);
         $this->assertNotSame($classA->id, $classB->id);
@@ -93,7 +99,7 @@ class FilamentTenantResourceScopeTest extends TestCase
         $this->assertSame([$ownReport->id], PaudReportResource::getEloquentQuery()->get()->modelKeys());
     }
 
-    public function test_secondary_membership_does_not_enable_tenant_switching_yet(): void
+    public function test_active_secondary_membership_is_listed_and_authorized(): void
     {
         $primaryTenant = $this->makeTenant('primary-school');
         $secondaryTenant = $this->makeTenant('secondary-school');
@@ -105,6 +111,31 @@ class FilamentTenantResourceScopeTest extends TestCase
         TenantMembership::query()->create([
             'user_id' => $user->id,
             'tenant_id' => $secondaryTenant->id,
+            'role' => 'teacher',
+            'is_active' => true,
+        ]);
+
+        Filament::setCurrentPanel('app');
+        $panel = Filament::getCurrentPanel();
+        $tenantIds = $user->getTenants($panel)->pluck('id')->all();
+
+        $this->assertSame([$primaryTenant->id, $secondaryTenant->id], $tenantIds);
+        $this->assertTrue($user->canAccessPanel($panel));
+        $this->assertTrue($user->canAccessTenant($primaryTenant));
+        $this->assertTrue($user->canAccessTenant($secondaryTenant));
+    }
+
+    public function test_active_membership_allows_app_panel_without_legacy_primary_tenant(): void
+    {
+        $tenant = $this->makeTenant('membership-only-school');
+        $user = User::factory()->create([
+            'tenant_id' => null,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+        TenantMembership::query()->create([
+            'user_id' => $user->id,
+            'tenant_id' => $tenant->id,
             'role' => 'tenant_admin',
             'is_active' => true,
         ]);
@@ -112,8 +143,107 @@ class FilamentTenantResourceScopeTest extends TestCase
         Filament::setCurrentPanel('app');
         $panel = Filament::getCurrentPanel();
 
+        $this->assertTrue($user->canAccessPanel($panel));
+        $this->assertSame([$tenant->id], $user->getTenants($panel)->pluck('id')->all());
+    }
+
+    public function test_inactive_user_or_tenant_cannot_access_membership_tenant(): void
+    {
+        $activeTenant = $this->makeTenant('active-membership-school');
+        $inactiveTenant = $this->makeTenant('inactive-membership-school');
+        $inactiveTenant->forceFill(['is_active' => false])->save();
+
+        $inactiveUser = User::factory()->create([
+            'tenant_id' => null,
+            'role' => 'tenant_admin',
+            'is_active' => false,
+        ]);
+        TenantMembership::query()->create([
+            'user_id' => $inactiveUser->id,
+            'tenant_id' => $activeTenant->id,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+
+        $activeUser = User::factory()->create([
+            'tenant_id' => null,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+        TenantMembership::query()->create([
+            'user_id' => $activeUser->id,
+            'tenant_id' => $inactiveTenant->id,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+
+        Filament::setCurrentPanel('app');
+        $panel = Filament::getCurrentPanel();
+
+        $this->assertFalse($inactiveUser->canAccessPanel($panel));
+        $this->assertFalse($inactiveUser->canAccessTenant($activeTenant));
+        $this->assertFalse($activeUser->canAccessPanel($panel));
+        $this->assertFalse($activeUser->canAccessTenant($inactiveTenant));
+    }
+
+    public function test_app_panel_rejects_user_without_primary_tenant_or_membership(): void
+    {
+        $user = User::factory()->create([
+            'tenant_id' => null,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+
+        Filament::setCurrentPanel('app');
+        $panel = Filament::getCurrentPanel();
+
+        $this->assertSame([], $user->getTenants($panel)->pluck('id')->all());
+        $this->assertFalse($user->canAccessPanel($panel));
+    }
+
+    public function test_inactive_primary_membership_suppresses_legacy_tenant_fallback(): void
+    {
+        $tenant = $this->makeTenant('inactive-primary-membership-school');
+        $user = User::factory()->create([
+            'tenant_id' => $tenant->id,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+        TenantMembership::query()->create([
+            'user_id' => $user->id,
+            'tenant_id' => $tenant->id,
+            'role' => 'tenant_admin',
+            'is_active' => false,
+        ]);
+
+        Filament::setCurrentPanel('app');
+        $panel = Filament::getCurrentPanel();
+
+        $this->assertSame([], $user->getTenants($panel)->pluck('id')->all());
+        $this->assertFalse($user->canAccessPanel($panel));
+        $this->assertFalse($user->canAccessTenant($tenant));
+    }
+
+    public function test_inactive_secondary_membership_does_not_grant_tenant_access(): void
+    {
+        $primaryTenant = $this->makeTenant('primary-active-school');
+        $secondaryTenant = $this->makeTenant('secondary-inactive-membership-school');
+        $user = User::factory()->create([
+            'tenant_id' => $primaryTenant->id,
+            'role' => 'tenant_admin',
+            'is_active' => true,
+        ]);
+        TenantMembership::query()->create([
+            'user_id' => $user->id,
+            'tenant_id' => $secondaryTenant->id,
+            'role' => 'tenant_admin',
+            'is_active' => false,
+        ]);
+
+        Filament::setCurrentPanel('app');
+        $panel = Filament::getCurrentPanel();
+
         $this->assertSame([$primaryTenant->id], $user->getTenants($panel)->pluck('id')->all());
-        $this->assertTrue($user->canAccessTenant($primaryTenant));
         $this->assertFalse($user->canAccessTenant($secondaryTenant));
     }
 
@@ -130,6 +260,7 @@ class FilamentTenantResourceScopeTest extends TestCase
             'name' => $slug,
             'slug' => $slug,
             'institution_type' => 'paud',
+            'is_active' => true,
         ]);
     }
 
